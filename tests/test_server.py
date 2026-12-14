@@ -48,6 +48,8 @@ class ServerTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def req(self, path, body=None, headers=None):
+        if isinstance(body, dict) and path not in ("/api/instruments", "/api/pick-folder"):
+            body = {"instrument": self.cp.load_state()["activeInstrument"], **body}
         data = json.dumps(body).encode() if body is not None else None
         r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data,
                                    headers={"Content-Type": "application/json", **(headers or {})})
@@ -259,8 +261,15 @@ class InstrumentTest(unittest.TestCase):
             post("/api/state", {"playlists": [{"id": "c", "listId": "PLcello"}], "activePlaylist": "c",
                                 "instrument": cello})
             post("/api/practice", {"seconds": 120, "date": "2026-12-14", "instrument": cello})
+            # An old page (no instrument named) or one for a deleted instrument is refused.
+            for stale in ({}, {"instrument": "gone"}):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    post("/api/state", {"playlists": [{"id": "x", "listId": "PLold"}], **stale})
+                self.assertEqual(cm.exception.code, 409)
+                cm.exception.close()
         finally:
             server.shutdown()
+            server.server_close()
         st = self.cp.load_state()
         self.assertEqual(st["activeInstrument"], sax)
         self.assertEqual(st["playlists"], [])

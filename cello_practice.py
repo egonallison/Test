@@ -250,6 +250,11 @@ def delete_instrument(ident: str) -> None:
         _write_raw(raw)
 
 
+def instrument_ids() -> set:
+    with _state_lock:
+        return set(_read_raw()["data"])
+
+
 def switch_instrument(ident: str) -> None:
     with _state_lock:
         raw = _read_raw()
@@ -1179,8 +1184,16 @@ class Handler(BaseHTTPRequestHandler):
         _target.id = None
         try:
             body = self._body()
-            if isinstance(body, dict) and url.path != "/api/instruments":
-                _target.id = body.pop("instrument", None)
+            if url.path not in ("/api/instruments", "/api/pick-folder"):
+                # Every save must say which instrument it's for. A page without
+                # it is an old copy still open from before an update, and one
+                # naming a deleted instrument is out of date: either could
+                # write over another instrument's playlists, so refuse it.
+                want = body.pop("instrument", None) if isinstance(body, dict) else None
+                if not isinstance(want, str) or want not in instrument_ids():
+                    return self._error("This page is out of date. Reload it (press F5) and try again.",
+                                       HTTPStatus.CONFLICT)
+                _target.id = want
             if url.path == "/api/state":
                 return self._json(update_state(body))
             if url.path == "/api/scores-dir":

@@ -22,6 +22,7 @@ const api = {
       body: JSON.stringify(withInstrument(body)),
     });
     const data = await r.json();
+    if (r.status === 409) showStale(data.error);
     if (!r.ok) throw new Error(data.error || r.statusText);
     return data;
   },
@@ -32,6 +33,15 @@ const api = {
 function withInstrument(body) {
   return body && typeof body === "object" && state.activeInstrument
     ? { ...body, instrument: state.activeInstrument } : body;
+}
+// The server refused a save because this page is out of date (for example
+// the app was switched to another instrument in a different tab).
+function showStale(message) {
+  if (document.getElementById("stale-banner")) return;
+  const btn = el("button", { className: "btn", textContent: "Reload" });
+  btn.addEventListener("click", () => location.reload());
+  document.body.prepend(el("div", { id: "stale-banner", className: "stale-banner", role: "alert" },
+    el("span", { textContent: message || "This page is out of date. Reload it." }), btn));
 }
 function beacon(url, body) {
   navigator.sendBeacon(url, new Blob([JSON.stringify(withInstrument(body))], { type: "application/json" }));

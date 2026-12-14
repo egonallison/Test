@@ -298,3 +298,7 @@ input[type=text], input[type=search], select {
 .fd-list li.empty::before { content: ""; }
 .fd-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
 .fd-actions .spacer { flex: 1; }
+
+.stale-banner{position:sticky;top:0;z-index:50;display:flex;gap:12px;align-items:center;justify-content:center;
+  padding:10px 16px;background:#fff3cd;color:#5c4400;border-bottom:1px solid #e5c76b;font-weight:600}
+@media (prefers-color-scheme:dark){.stale-banner{background:#4a3a10;color:#ffe9a8;border-color:#7a6220}}
