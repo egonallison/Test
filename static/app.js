@@ -992,6 +992,7 @@ const vids = {
   async load() {
     const r = await api.get("/api/videos");
     this.all = r.videos;
+    this.extra = r.playlistVideos || [];   // playlist videos from other folders
     this.dir = r.videosDir;
     this.dirValid = r.videosDirValid;
     this.lastVideo = r.lastVideo;
@@ -1006,8 +1007,8 @@ const vids = {
     const pl = this.playlists.find((x) => x.id === state.activeLocalPlaylist);
     if (!this.current && !this.playlist && pl) { this.openPlaylist(pl, false); return; }
     if (!this.current && this.lastVideo) {
-      const v = this.all.find((x) => x.path === this.lastVideo);
-      if (v) this.select(v, false);
+      const v = this.byPath(this.lastVideo);
+      if (v?.exists) this.select(v, false);
     }
   },
 
@@ -1156,7 +1157,7 @@ const vids = {
   },
 
   /* ---- local playlists ---- */
-  byPath(path) { return this.all.find((v) => v.path === path); },
+  byPath(path) { return this.all.find((v) => v.path === path) || this.extra?.find((v) => v.path === path); },
 
   persistPlaylists() {
     state.localPlaylists = this.playlists;
@@ -1335,8 +1336,9 @@ const vids = {
     ol.replaceChildren();
     pl.items.forEach((path, i) => {
       const v = this.byPath(path);
+      const missing = !v || v.exists === false;
       const pr = v?.progress;
-      const status = !v ? "missing" : pr?.finished ? "✓" : pr?.time > 3 ? fmtTime(pr.time) : "";
+      const status = missing ? "missing" : pr?.finished ? "✓" : pr?.time > 3 ? fmtTime(pr.time) : "";
       const ops = el("span", { className: "ops" });
       const mk = (txt, title, fn, disabled, cls = "") => {
         const b = el("button", { textContent: txt, title, disabled, className: cls });
@@ -1346,12 +1348,14 @@ const vids = {
       mk("↑", "Move up", () => this.moveItem(i, -1), i === 0);
       mk("↓", "Move down", () => this.moveItem(i, 1), i === pl.items.length - 1);
       mk("✕", "Remove from playlist", () => this.removeItem(i), false, "del");
-      const li = el("li", { className: "vid" + (i === pl.index && this.current?.path === path ? " current" : "") + (v ? "" : " missing") },
+      const name = v ? v.name : path.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+      const li = el("li", { className: "vid" + (i === pl.index && this.current?.path === path ? " current" : "") + (missing ? " missing" : "") },
         el("span", { className: "n", textContent: i + 1 }),
-        el("span", { className: "t", textContent: v ? v.name : path, title: v ? path : "This file is no longer in the videos folder" }),
+        el("span", { className: "t", textContent: name,
+          title: missing ? `Not found: ${path}` : path }),
         el("span", { className: "st" + (status === "✓" ? " ok" : ""), textContent: status }),
         ops);
-      if (v) li.addEventListener("click", () => this.playItem(i, true));
+      if (!missing) li.addEventListener("click", () => this.playItem(i, true));
       ol.append(li);
     });
   },

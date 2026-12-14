@@ -98,9 +98,11 @@ class ServerTest(unittest.TestCase):
 
     def test_lists_videos(self):
         vids = {v["path"]: v for v in json.loads(self.req("/api/videos")[1])["videos"]}
-        self.assertEqual(sorted(vids), ["Old.avi", "Suzuki/Minuet.mp4"])
-        self.assertTrue(vids["Suzuki/Minuet.mp4"]["playable"])
-        self.assertFalse(vids["Old.avi"]["playable"])
+        minuet, old = str(self.videos / "Suzuki" / "Minuet.mp4"), str(self.videos / "Old.avi")
+        self.assertEqual(sorted(vids), sorted([old, minuet]))   # full paths
+        self.assertEqual(vids[minuet]["folder"], "Suzuki")
+        self.assertTrue(vids[minuet]["playable"])
+        self.assertFalse(vids[old]["playable"])
 
     def test_video_range_request(self):
         r = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/video-file?path=Suzuki/Minuet.mp4",
@@ -117,15 +119,56 @@ class ServerTest(unittest.TestCase):
         self.req("/api/video-progress", {"path": "Suzuki/Minuet.mp4", "time": 83.5, "duration": 200,
                                          "finished": False, "started": True})
         st = json.loads(self.req("/api/state")[1])
-        self.assertEqual(st["lastVideo"], "Suzuki/Minuet.mp4")
-        self.assertEqual(st["videoProgress"]["Suzuki/Minuet.mp4"]["time"], 83.5)
-        self.assertEqual(st["videoProgress"]["Suzuki/Minuet.mp4"]["count"], 1)
+        key = str(self.videos / "Suzuki" / "Minuet.mp4")
+        self.assertEqual(st["lastVideo"], key)
+        self.assertEqual(st["videoProgress"][key]["time"], 83.5)
+        self.assertEqual(st["videoProgress"][key]["count"], 1)
+
+    def test_playlist_survives_folder_change(self):
+        from urllib.parse import quote
+        other = Path(self.tmp.name) / "Elsewhere"
+        other.mkdir(exist_ok=True)
+        clip = other / "Scales.webm"
+        clip.write_bytes(b"webm" * 10)
+        stray = other / "Stray.webm"
+        stray.write_bytes(b"webm")
+        # not in the videos folder and not in a playlist: refused
+        self.assertEqual(self.req("/api/video-file?path=" + quote(str(clip)))[0], 403)
+        self.req("/api/state", {"localPlaylists": [{"id": "x", "name": "Mixed", "index": 0,
+                                                     "items": [str(self.videos / "Suzuki" / "Minuet.mp4"), str(clip)]}]})
+        self.assertEqual(self.req("/api/video-file?path=" + quote(str(clip)))[0], 200)
+        self.assertEqual(self.req("/api/video-file?path=" + quote(str(stray)))[0], 403)
+        r = json.loads(self.req("/api/videos")[1])
+        self.assertEqual([v["path"] for v in r["playlistVideos"]], [str(clip)])
+        # change the videos folder: the playlist's videos are all still playable
+        self.req("/api/videos-dir", {"dir": str(other)})
+        try:
+            r = json.loads(self.req("/api/videos")[1])
+            self.assertEqual([v["path"] for v in r["playlistVideos"]], [str(self.videos / "Suzuki" / "Minuet.mp4")])
+            self.assertTrue(r["playlistVideos"][0]["playable"])
+            self.assertEqual(self.req("/api/video-file?path=" + quote(str(self.videos / "Suzuki" / "Minuet.mp4")))[0], 200)
+        finally:
+            self.req("/api/videos-dir", {"dir": str(self.videos)})
+            self.req("/api/state", {"localPlaylists": []})
+
+    def test_old_relative_playlists_are_migrated(self):
+        self.cp.update_state({"localPlaylists": [{"id": "o", "name": "Old", "index": 0,
+                                                   "items": ["Suzuki/Minuet.mp4", "Gone.mp4"]}],
+                              "videoProgress": {"Suzuki/Minuet.mp4": {"time": 12}}, "lastVideo": "Suzuki/Minuet.mp4"})
+        self.cp.migrate_video_paths()
+        st = self.cp.load_state()
+        full = str(self.videos / "Suzuki" / "Minuet.mp4")
+        self.assertEqual(st["localPlaylists"][0]["items"], [full, str(self.videos / "Gone.mp4")])
+        self.assertEqual(st["videoProgress"][full]["time"], 12)
+        self.assertEqual(st["lastVideo"], full)
+        self.cp.update_state({"localPlaylists": [], "videoProgress": {}, "lastVideo": None})
 
     def test_local_playlists_persist(self):
         pl = [{"id": "w", "name": "Warm-up", "items": ["Suzuki/Minuet.mp4"], "index": 0}]
+        pl[0]["items"] = [str(self.videos / "Suzuki" / "Minuet.mp4")]
         self.req("/api/state", {"localPlaylists": pl, "activeLocalPlaylist": "w"})
         st = json.loads(self.req("/api/state")[1])
-        self.assertEqual(st["localPlaylists"][0]["items"], ["Suzuki/Minuet.mp4"])
+        self.assertEqual(st["localPlaylists"][0]["items"], [str(self.videos / "Suzuki" / "Minuet.mp4")])
         self.assertEqual(st["activeLocalPlaylist"], "w")
         # saving the YouTube playlists must not touch the local ones
         self.req("/api/state", {"playlists": [], "activePlaylist": None})

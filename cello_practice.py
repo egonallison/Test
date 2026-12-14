@@ -131,8 +131,55 @@ def resolve_score(rel: str) -> Path:
     return _resolve_in(scores_root(), rel, "scores")
 
 
-def resolve_video(rel: str) -> Path:
-    return _resolve_in(videos_root(), rel, "videos")
+def _is_media(path: Path) -> bool:
+    ext = path.suffix.lower()
+    return ext in MEDIA_TYPES or ext in OTHER_MEDIA
+
+
+def playlist_paths(state: dict | None = None) -> set[str]:
+    state = state or load_state()
+    return {p for pl in state.get("localPlaylists") or [] for p in pl.get("items") or []
+            if isinstance(p, str)}
+
+
+def resolve_video(path_str: str) -> Path:
+    """A video the browser may play: one inside the videos folder, or one that is
+    in one of your playlists (which keep full paths, so they work from any folder)."""
+    p = Path(path_str)
+    root = videos_root()
+    if not p.is_absolute():                      # old style: relative to the videos folder
+        if root is None:
+            raise PermissionError("No videos folder configured")
+        p = root / p
+    p = Path(os.path.normpath(p))
+    if not _is_media(p):
+        raise PermissionError("Not a video or audio file")
+    inside = root is not None and root.resolve() in p.resolve().parents
+    if not inside and str(p) not in playlist_paths():
+        raise PermissionError("File is not in the videos folder or one of your playlists")
+    if not p.is_file():
+        raise FileNotFoundError(f"File not found: {p}")
+    return p
+
+
+def video_info(full: Path, root: Path | None, progress: dict) -> dict:
+    """What the page needs to know about one video. `path` is the full path."""
+    ext = full.suffix.lower()
+    exists = full.is_file()
+    st = full.stat() if exists else None
+    if root is not None and root in full.parents:
+        folder = full.parent.relative_to(root).as_posix()
+        folder = "" if folder == "." else folder
+    else:
+        folder = str(full.parent)
+    key = str(full)
+    return {
+        "path": key, "name": full.stem, "folder": folder, "ext": ext,
+        "size": st.st_size if st else 0, "modified": st.st_mtime if st else 0,
+        "exists": exists, "playable": exists and ext in MEDIA_TYPES,
+        "audio": MEDIA_TYPES.get(ext, "").startswith("audio/"),
+        "progress": progress.get(key),
+    }
 
 
 def list_videos() -> list[dict]:
@@ -144,27 +191,66 @@ def list_videos() -> list[dict]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for name in sorted(filenames, key=str.lower):
-            ext = os.path.splitext(name)[1].lower()
-            if name.startswith(".") or (ext not in MEDIA_TYPES and ext not in OTHER_MEDIA):
+            full = Path(os.path.normpath(Path(dirpath) / name))
+            if name.startswith(".") or not _is_media(full):
                 continue
-            full = Path(dirpath) / name
-            rel = full.relative_to(root).as_posix()
-            st = full.stat()
-            items.append({
-                "path": rel, "name": os.path.splitext(name)[0], "folder": os.path.dirname(rel),
-                "ext": ext, "size": st.st_size, "modified": st.st_mtime,
-                "playable": ext in MEDIA_TYPES,
-                "audio": MEDIA_TYPES.get(ext, "").startswith("audio/"),
-                "progress": progress.get(rel),
-            })
+            items.append(video_info(full, root, progress))
     return items
 
 
-def save_video_progress(rel: str, t: float, duration: float, finished: bool, started: bool) -> dict:
+def playlist_videos(known: set[str]) -> list[dict]:
+    """Info for playlist videos that aren't in the current videos folder."""
+    state = load_state()
+    root, progress = videos_root(), state.get("videoProgress", {})
+    return [video_info(Path(p), root, progress) for p in sorted(playlist_paths(state) - known)]
+
+
+def migrate_video_paths() -> None:
+    """Playlists and positions used to store paths relative to the videos folder,
+    which broke when the folder was changed. Turn them into full paths, looking
+    for each file in the current folder and the usual places under ~/Videos."""
+    with _state_lock:
+        state = load_state()
+        playlists = state.get("localPlaylists") or []
+        progress = state.get("videoProgress") or {}
+        rels = {p for pl in playlists for p in pl.get("items") or [] if not os.path.isabs(p)}
+        rels |= {k for k in progress if not os.path.isabs(k)}
+        last = state.get("lastVideo")
+        if last and not os.path.isabs(last):
+            rels.add(last)
+        if not rels:
+            return
+        roots = []
+        for d in [state.get("videosDir"), *DEFAULT_VIDEO_DIRS]:
+            if d and Path(d).expanduser().is_dir():
+                roots.append(Path(d).expanduser())
+        videos = Path("~/Videos").expanduser()
+        if videos.is_dir():                      # also one and two levels below ~/Videos
+            for sub in sorted(videos.glob("*/")) + sorted(videos.glob("*/*/")):
+                if sub.is_dir() and not sub.name.startswith("."):
+                    roots.append(sub)
+        fallback = Path(state["videosDir"]).expanduser() if state.get("videosDir") else Path.home()
+
+        def absolute(rel: str) -> str:
+            for r in roots:
+                if (r / rel).is_file():
+                    return os.path.normpath(r / rel)
+            return os.path.normpath(fallback / rel)
+
+        mapping = {r: absolute(r) for r in rels}
+        for pl in playlists:
+            pl["items"] = [mapping.get(p, p) for p in pl.get("items") or []]
+        state["videoProgress"] = {mapping.get(k, k): v for k, v in progress.items()}
+        if last in mapping:
+            state["lastVideo"] = mapping[last]
+        save_state(state)
+
+
+def save_video_progress(path: str, t: float, duration: float, finished: bool, started: bool) -> dict:
     with _state_lock:
         state = load_state()
         prog = state.setdefault("videoProgress", {})
-        entry = prog.get(rel) or {"count": 0}
+        entry = prog.get(path) or {"count": 0}
         entry["time"] = max(0.0, float(t))
         if duration:
             entry["duration"] = float(duration)
@@ -172,8 +258,8 @@ def save_video_progress(rel: str, t: float, duration: float, finished: bool, sta
         entry["lastPlayed"] = time.time()
         if started:
             entry["count"] = entry.get("count", 0) + 1
-        prog[rel] = entry
-        state["lastVideo"] = rel
+        prog[path] = entry
+        state["lastVideo"] = path
         save_state(state)
         return entry
 
@@ -780,7 +866,11 @@ class Handler(BaseHTTPRequestHandler):
                     ctype = "application/xml"
                 return self._file(path, ctype)
             if url.path == "/api/videos":
-                return self._json({"videos": list_videos(), "videosDir": load_state().get("videosDir"),
+                migrate_video_paths()
+                videos = list_videos()
+                return self._json({"videos": videos,
+                                   "playlistVideos": playlist_videos({v["path"] for v in videos}),
+                                   "videosDir": load_state().get("videosDir"),
                                    "videosDirValid": videos_root() is not None,
                                    "lastVideo": load_state().get("lastVideo")})
             if url.path == "/api/video-file":
@@ -838,9 +928,8 @@ class Handler(BaseHTTPRequestHandler):
                 update_state({"videosDir": str(p.resolve())})
                 return self._json({"ok": True, "videosDir": str(p.resolve())})
             if url.path == "/api/video-progress":
-                rel = str(body.get("path", ""))
-                resolve_video(rel)
-                entry = save_video_progress(rel, float(body.get("time") or 0), float(body.get("duration") or 0),
+                path = str(resolve_video(str(body.get("path", ""))))
+                entry = save_video_progress(path, float(body.get("time") or 0), float(body.get("duration") or 0),
                                             bool(body.get("finished")), bool(body.get("started")))
                 return self._json({"ok": True, "progress": entry})
             if url.path == "/api/open-video":
@@ -894,6 +983,7 @@ def main(argv=None):
                 update_state({"scoresDir": str(g)})
                 break
 
+    migrate_video_paths()   # before any folder change, so old playlists resolve against the old folder
     if args.videos:
         v = Path(args.videos).expanduser()
         if not v.is_dir():

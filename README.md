@@ -29,6 +29,8 @@ A small app for practising cello from two sources:
   or the pieces for a recital. Add videos with the **+** next to each one (or with "Add to
   playlist" while a video is open), change the order with ↑ ↓, and remove with ✕. A playlist
   plays its videos in order, and remembers which one you're on and where in it you stopped.
+  Playlists remember each video's full location, so they keep working when you change
+  the videos folder, and one playlist can mix videos from different folders.
 - **YouTube playlists**: add any playlist link. The app saves **which video you were
   on and where in that video**, every few seconds and whenever you pause, switch
   playlists or close the page. Next time it picks up from that spot. If videos were
