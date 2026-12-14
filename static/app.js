@@ -986,6 +986,8 @@ const vids = {
   started: false,     // counted as a practice session already?
   lastSaved: 0,
   loaded: false,
+  playlists: [],     // your own playlists of local videos
+  playlist: null,    // the playlist being played, if any
 
   async load() {
     const r = await api.get("/api/videos");
@@ -993,13 +995,16 @@ const vids = {
     this.dir = r.videosDir;
     this.dirValid = r.videosDirValid;
     this.lastVideo = r.lastVideo;
+    this.playlists = state.localPlaylists || [];
     this.loaded = true;
     this.render();
   },
 
   async onShow() {
     if (!this.loaded) await this.load();
-    // Continue where you left off: show the last video (paused, at the saved time).
+    // Continue where you left off: the open playlist, else the last video (paused, at the saved time).
+    const pl = this.playlists.find((x) => x.id === state.activeLocalPlaylist);
+    if (!this.current && !this.playlist && pl) { this.openPlaylist(pl, false); return; }
     if (!this.current && this.lastVideo) {
       const v = this.all.find((x) => x.path === this.lastVideo);
       if (v) this.select(v, false);
@@ -1013,6 +1018,8 @@ const vids = {
 
   render() {
     $("#videos-dir").textContent = this.dir || "not set";
+    this.renderPlaylists();
+    if (this.playlist) this.renderPlaylistView();
     const q = $("#v-search").value.trim().toLowerCase();
     const sort = $("#v-sort").value;
     const list = $("#v-list"), recent = $("#v-recent");
@@ -1061,10 +1068,13 @@ const vids = {
     b.append(el("span", { className: "when", textContent: timeAgo(pr?.lastPlayed) }));
     if (this.current?.path === v.path) b.classList.add("selected");
     b.addEventListener("click", () => this.select(v, false));
-    return b;
+    const add = el("button", { className: "add-btn", title: "Add to a playlist", textContent: "+" });
+    add.addEventListener("click", (e) => { e.stopPropagation(); this.showAddMenu(add, v.path); });
+    return el("div", { className: "vrow" }, b, add);
   },
 
-  select(v, autoplay) {
+  select(v, autoplay, fromPlaylist = false) {
+    if (!fromPlaylist && this.playlist) this.closePlaylist(false);
     if (this.current && this.current.path !== v.path) this.save(true);
     this.current = v;
     this.restored = false;
@@ -1085,6 +1095,8 @@ const vids = {
       ? `Picking up where you stopped: ${fmtTime(pr.time)}${pr.duration ? " of " + fmtTime(pr.duration) : ""}`
       : pr?.finished ? "You finished this one last time — starting from the beginning." : "Starting from the beginning.";
     this.render();
+    this.fillAddTo();
+    this.renderPlaylistView();
     if (!v.playable) return this.showUnplayable("Your browser can't play ." + v.ext.slice(1) + " files.");
     this.pendingAutoplay = autoplay;
     this.resumeAt = resumeAt;
@@ -1136,10 +1148,251 @@ const vids = {
   },
 
   step(delta) {
+    if (this.playlist) return this.playItem(this.playlist.index + delta, true, delta);
     const list = this.ordered().filter((v) => v.playable);
     const i = list.findIndex((v) => v.path === this.current?.path);
     const next = list[i + delta];
     if (next) this.select(next, true);
+  },
+
+  /* ---- local playlists ---- */
+  byPath(path) { return this.all.find((v) => v.path === path); },
+
+  persistPlaylists() {
+    state.localPlaylists = this.playlists;
+    state.activeLocalPlaylist = this.playlist?.id || null;
+    return api.post("/api/state", { localPlaylists: this.playlists, activeLocalPlaylist: state.activeLocalPlaylist })
+      .catch((e) => alert("Couldn't save the playlist: " + e.message));
+  },
+
+  createPlaylist(firstPath) {
+    const name = (prompt("Name for the new playlist:", "My practice list") || "").trim();
+    if (!name) return null;
+    const pl = { id: crypto.randomUUID?.() || String(Date.now()), name, items: firstPath ? [firstPath] : [],
+      index: 0, updatedAt: Date.now() };
+    this.playlists.push(pl);
+    this.persistPlaylists();
+    this.render();
+    return pl;
+  },
+
+  addToPlaylist(pl, path) {
+    if (pl.items.includes(path)) return;
+    pl.items.push(path);
+    pl.updatedAt = Date.now();
+    this.persistPlaylists();
+    this.render();
+    this.renderPlaylistView();
+    this.fillAddTo();
+    this.flash(`Added to “${pl.name}”`);
+  },
+
+  flash(msg) {
+    const n = $("#v-saved");
+    n.textContent = msg;
+    clearTimeout(this.flashT);
+    this.flashT = setTimeout(() => { if (n.textContent === msg) n.textContent = ""; }, 2500);
+  },
+
+  showAddMenu(anchor, path) {
+    document.querySelector(".add-menu")?.remove();
+    const menu = el("div", { className: "add-menu" }, el("p", { textContent: "Add to playlist" }));
+    for (const pl of this.playlists) {
+      const has = pl.items.includes(path);
+      const b = el("button", { textContent: (has ? "✓ " : "") + pl.name, disabled: has });
+      b.addEventListener("click", () => { menu.remove(); this.addToPlaylist(pl, path); });
+      menu.append(b);
+    }
+    const nb = el("button", { textContent: "+ New playlist…" });
+    nb.addEventListener("click", () => { menu.remove(); const pl = this.createPlaylist(path); if (pl) this.flash(`Created “${pl.name}”`); });
+    menu.append(nb);
+    document.body.append(menu);
+    const r = anchor.getBoundingClientRect();
+    menu.style.left = Math.min(r.left, innerWidth - menu.offsetWidth - 8) + scrollX + "px";
+    menu.style.top = r.bottom + 4 + scrollY + "px";
+    setTimeout(() => document.addEventListener("click", function close(e) {
+      if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener("click", close); }
+    }), 0);
+  },
+
+  fillAddTo() {
+    const sel = $("#v-add-to"), v = this.current;
+    if (!v) return;
+    const opts = [el("option", { value: "", textContent: "+ Add to playlist…" })];
+    for (const pl of this.playlists) {
+      const has = pl.items.includes(v.path);
+      opts.push(el("option", { value: pl.id, textContent: (has ? "✓ " : "") + pl.name, disabled: has }));
+    }
+    opts.push(el("option", { value: "__new", textContent: "New playlist…" }));
+    sel.replaceChildren(...opts);
+    sel.value = "";
+  },
+
+  renderPlaylists() {
+    const ul = $("#v-playlists");
+    ul.replaceChildren();
+    if (!this.playlists.length) {
+      ul.append(el("li", { className: "muted small", textContent: "None yet. Use + next to a video to start one." }));
+      return;
+    }
+    for (const pl of this.playlists) {
+      const n = pl.items.length;
+      const cur = this.byPath(pl.items[pl.index]);
+      const pos = !n ? "Empty" : pl.done ? `Finished · ${n} videos`
+        : `${pl.index + 1} of ${n}` + (cur ? ` · ${cur.name}` : "");
+      const li = el("li", { className: "pl-item" + (this.playlist?.id === pl.id ? " selected" : "") },
+        el("div", { className: "info" },
+          el("div", { className: "title", textContent: pl.name }),
+          el("div", { className: "pos", textContent: pos })));
+      li.addEventListener("click", () => this.openPlaylist(pl, false));
+      ul.append(li);
+    }
+  },
+
+  openPlaylist(pl, autoplay) {
+    if (this.current) this.save(true);
+    this.playlist = pl;
+    this.persistPlaylists();
+    $("#v-pl-head").hidden = false;
+    $("#v-pl-queue-wrap").hidden = false;
+    $("#v-autonext-wrap").hidden = true;   // a playlist always continues to the next video
+    if (pl.done) { pl.done = false; pl.index = 0; }
+    const first = this.firstAvailable(pl.index, 1);
+    if (first < 0) {
+      this.current = null;
+      this.video.pause();
+      $("#v-detail").hidden = true;
+      $("#v-empty").hidden = false;
+      $("#v-empty").replaceChildren(
+        el("p", { className: "big", textContent: pl.items.length ? "None of these videos can be found" : "This playlist is empty" }),
+        el("p", { className: "muted", textContent: "Add videos with the + next to each video in the list on the left." }));
+      this.renderPlaylistView();
+      this.render();
+      return;
+    }
+    this.playItem(first, autoplay);
+  },
+
+  closePlaylist(showEmpty = true) {
+    this.playlist = null;
+    this.persistPlaylists();
+    $("#v-pl-head").hidden = true;
+    $("#v-pl-queue-wrap").hidden = true;
+    $("#v-autonext-wrap").hidden = false;
+    this.restoreEmptyText();
+    if (showEmpty && !this.current) { $("#v-empty").hidden = false; $("#v-detail").hidden = true; }
+    this.render();
+  },
+
+  restoreEmptyText() {
+    $("#v-empty").replaceChildren(
+      el("p", { className: "big", textContent: "Pick a video or backing track" }),
+      el("p", { className: "muted", textContent: "Where you stop in each video is saved, so next time it carries on from there." }));
+  },
+
+  // index of the first playable item at or after `from` (or before, with dir -1)
+  firstAvailable(from, dir = 1) {
+    const items = this.playlist.items;
+    for (let i = Math.max(0, Math.min(from, items.length - 1)); i >= 0 && i < items.length; i += dir) {
+      const v = this.byPath(items[i]);
+      if (v && v.playable) return i;
+    }
+    return -1;
+  },
+
+  playItem(i, autoplay, dir = 1) {
+    const pl = this.playlist;
+    if (!pl || i < 0 || i >= pl.items.length) return;
+    const j = this.firstAvailable(i, dir >= 0 ? 1 : -1);
+    if (j < 0) return;
+    pl.index = j;
+    pl.updatedAt = Date.now();
+    this.persistPlaylists();
+    this.select(this.byPath(pl.items[j]), autoplay, true);
+  },
+
+  playlistNext() {
+    const pl = this.playlist;
+    const next = this.firstAvailable(pl.index + 1, 1);
+    if (next > pl.index) return this.playItem(next, true);
+    // End of the playlist: next time start again from the top.
+    pl.done = true;
+    pl.index = 0;
+    this.persistPlaylists();
+    this.render();
+    $("#v-resume").replaceChildren(el("span", { className: "playlist-done",
+      textContent: "Playlist finished! Next time it starts again from the first video." }));
+  },
+
+  renderPlaylistView() {
+    const pl = this.playlist;
+    if (!pl) return;
+    $("#v-pl-name").textContent = pl.name;
+    const total = pl.items.reduce((sum, p) => sum + (this.byPath(p)?.progress?.duration || 0), 0);
+    $("#v-pl-info").textContent = `${pl.items.length} video${pl.items.length === 1 ? "" : "s"}` +
+      (total ? ` · about ${Math.round(total / 60)} min` : "");
+    const ol = $("#v-pl-queue");
+    ol.replaceChildren();
+    pl.items.forEach((path, i) => {
+      const v = this.byPath(path);
+      const pr = v?.progress;
+      const status = !v ? "missing" : pr?.finished ? "✓" : pr?.time > 3 ? fmtTime(pr.time) : "";
+      const ops = el("span", { className: "ops" });
+      const mk = (txt, title, fn, disabled, cls = "") => {
+        const b = el("button", { textContent: txt, title, disabled, className: cls });
+        b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+        ops.append(b);
+      };
+      mk("↑", "Move up", () => this.moveItem(i, -1), i === 0);
+      mk("↓", "Move down", () => this.moveItem(i, 1), i === pl.items.length - 1);
+      mk("✕", "Remove from playlist", () => this.removeItem(i), false, "del");
+      const li = el("li", { className: "vid" + (i === pl.index && this.current?.path === path ? " current" : "") + (v ? "" : " missing") },
+        el("span", { className: "n", textContent: i + 1 }),
+        el("span", { className: "t", textContent: v ? v.name : path, title: v ? path : "This file is no longer in the videos folder" }),
+        el("span", { className: "st" + (status === "✓" ? " ok" : ""), textContent: status }),
+        ops);
+      if (v) li.addEventListener("click", () => this.playItem(i, true));
+      ol.append(li);
+    });
+  },
+
+  moveItem(i, d) {
+    const pl = this.playlist, items = pl.items, j = i + d;
+    if (j < 0 || j >= items.length) return;
+    [items[i], items[j]] = [items[j], items[i]];
+    if (pl.index === i) pl.index = j; else if (pl.index === j) pl.index = i;
+    this.persistPlaylists();
+    this.renderPlaylistView();
+    this.render();
+  },
+
+  removeItem(i) {
+    const pl = this.playlist;
+    pl.items.splice(i, 1);
+    if (pl.index > i) pl.index--;
+    pl.index = Math.min(pl.index, Math.max(0, pl.items.length - 1));
+    this.persistPlaylists();
+    this.renderPlaylistView();
+    this.render();
+    this.fillAddTo();
+  },
+
+  renamePlaylist() {
+    const pl = this.playlist;
+    const name = (prompt("Rename playlist:", pl.name) || "").trim();
+    if (!name) return;
+    pl.name = name;
+    this.persistPlaylists();
+    this.renderPlaylistView();
+    this.render();
+  },
+
+  deletePlaylist() {
+    const pl = this.playlist;
+    if (!confirm(`Delete the playlist “${pl.name}”? The videos themselves are not deleted.`)) return;
+    this.playlists = this.playlists.filter((x) => x !== pl);
+    this.closePlaylist();
+    this.fillAddTo();
   },
 
   applySpeed(rate) {
@@ -1183,7 +1436,8 @@ vids.video.addEventListener("timeupdate", () => {
 });
 vids.video.addEventListener("ended", () => {
   vids.save(true);
-  if ($("#v-autonext").checked) vids.step(1);
+  if (vids.playlist) vids.playlistNext();
+  else if ($("#v-autonext").checked) vids.step(1);
   vids.render();
 });
 vids.video.addEventListener("error", () => {
@@ -1211,6 +1465,21 @@ $("#v-loop-clear").addEventListener("click", () => { vids.loop = { a: null, b: n
 $("#v-open-ext").addEventListener("click", async () => {
   try { await api.post("/api/open-video", { path: vids.current.path }); }
   catch (e) { $("#v-unplayable-msg").textContent = e.message; }
+});
+$("#v-pl-new").addEventListener("click", () => {
+  const pl = vids.createPlaylist();
+  if (pl) vids.openPlaylist(pl, false);
+});
+$("#v-pl-rename").addEventListener("click", () => vids.renamePlaylist());
+$("#v-pl-delete").addEventListener("click", () => vids.deletePlaylist());
+$("#v-pl-close").addEventListener("click", () => vids.closePlaylist());
+$("#v-add-to").addEventListener("change", () => {
+  const val = $("#v-add-to").value, v = vids.current;
+  $("#v-add-to").value = "";
+  if (!val || !v) return;
+  if (val === "__new") { const pl = vids.createPlaylist(v.path); if (pl) { vids.fillAddTo(); vids.flash(`Created “${pl.name}”`); } return; }
+  const pl = vids.playlists.find((x) => x.id === val);
+  if (pl) vids.addToPlaylist(pl, v.path);
 });
 $("#v-autonext").checked = localStorage.getItem("cello-autonext") === "1";
 $("#v-autonext").addEventListener("change", () => localStorage.setItem("cello-autonext", $("#v-autonext").checked ? "1" : ""));

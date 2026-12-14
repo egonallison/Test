@@ -24,6 +24,11 @@ A small app for practising cello from two sources:
   finished get a ✓. You also get speed (slower without changing pitch), ±5 s, an A–B
   loop, and "play the next one when it ends". Formats browsers can't play (such as `.avi`
   and `.wmv`) are listed with a button to open them in your usual video player.
+
+  **My playlists**: make your own playlists of local videos, for example a warm-up routine
+  or the pieces for a recital. Add videos with the **+** next to each one (or with "Add to
+  playlist" while a video is open), change the order with ↑ ↓, and remove with ✕. A playlist
+  plays its videos in order, and remembers which one you're on and where in it you stopped.
 - **YouTube playlists**: add any playlist link. The app saves **which video you were
   on and where in that video**, every few seconds and whenever you pause, switch
   playlists or close the page. Next time it picks up from that spot. If videos were

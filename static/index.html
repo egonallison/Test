@@ -111,6 +111,13 @@
         <button class="btn small primary" type="submit">Save</button>
         <button class="btn small" type="button" id="v-dir-cancel">Cancel</button>
       </form>
+      <div class="v-playlists">
+        <div class="section-head">
+          <p class="section-title">My playlists</p>
+          <button id="v-pl-new" class="btn small">+ New playlist</button>
+        </div>
+        <ul id="v-playlists" class="playlist-list"></ul>
+      </div>
       <div class="filter-row">
         <input id="v-search" type="search" placeholder="Search videos…" autocomplete="off">
         <select id="v-sort" aria-label="Sort videos">
@@ -124,14 +131,29 @@
     </section>
 
     <section class="yt-main">
+      <div id="v-pl-head" class="pl-head" hidden>
+        <div>
+          <span class="muted small">Playlist</span>
+          <h2 id="v-pl-name"></h2>
+          <p id="v-pl-info" class="muted small"></p>
+        </div>
+        <div class="actions">
+          <button id="v-pl-rename" class="btn small">Rename</button>
+          <button id="v-pl-delete" class="btn small">Delete</button>
+          <button id="v-pl-close" class="btn small">Close playlist</button>
+        </div>
+      </div>
       <div id="v-empty" class="empty">
         <p class="big">Pick a video or backing track</p>
         <p class="muted">Where you stop in each video is saved, so next time it carries on from there.</p>
       </div>
       <div id="v-detail" hidden>
-        <div class="yt-head">
-          <h2 id="v-title"></h2>
-          <p id="v-resume" class="resume"></p>
+        <div class="yt-head v-head">
+          <div>
+            <h2 id="v-title"></h2>
+            <p id="v-resume" class="resume"></p>
+          </div>
+          <select id="v-add-to" aria-label="Add this video to a playlist"></select>
         </div>
         <div class="video-wrap"><video id="v-player" controls playsinline preload="metadata"></video></div>
         <div id="v-unplayable" class="unplayable" hidden>
@@ -157,9 +179,15 @@
             <button id="v-loop-clear" class="btn small">Clear</button>
             <span id="v-loop-info" class="muted small"></span>
           </div>
-          <label class="inline"><input type="checkbox" id="v-autonext"> Play the next one when it ends</label>
+          <label class="inline" id="v-autonext-wrap"><input type="checkbox" id="v-autonext"> Play the next one when it ends</label>
         </div>
         <p id="v-saved" class="muted small"></p>
+      </div>
+      <div id="v-pl-queue-wrap" hidden>
+        <h3 class="queue-title">In this playlist</h3>
+        <ol id="v-pl-queue" class="video-list queue"></ol>
+        <p class="muted small hint">Add videos with the <b>+</b> next to each video in the list on the left.
+          Use ↑ ↓ to change the order.</p>
       </div>
     </section>
   </main>

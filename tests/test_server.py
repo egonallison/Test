@@ -121,6 +121,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(st["videoProgress"]["Suzuki/Minuet.mp4"]["time"], 83.5)
         self.assertEqual(st["videoProgress"]["Suzuki/Minuet.mp4"]["count"], 1)
 
+    def test_local_playlists_persist(self):
+        pl = [{"id": "w", "name": "Warm-up", "items": ["Suzuki/Minuet.mp4"], "index": 0}]
+        self.req("/api/state", {"localPlaylists": pl, "activeLocalPlaylist": "w"})
+        st = json.loads(self.req("/api/state")[1])
+        self.assertEqual(st["localPlaylists"][0]["items"], ["Suzuki/Minuet.mp4"])
+        self.assertEqual(st["activeLocalPlaylist"], "w")
+        # saving the YouTube playlists must not touch the local ones
+        self.req("/api/state", {"playlists": [], "activePlaylist": None})
+        self.assertEqual(len(json.loads(self.req("/api/state")[1])["localPlaylists"]), 1)
+
     def test_static_pages(self):
         self.assertEqual(self.req("/")[0], 200)
         self.assertEqual(self.req("/static/app.js")[0], 200)

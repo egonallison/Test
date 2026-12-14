@@ -59,6 +59,8 @@ DEFAULT_STATE = {
     "videosDir": "",
     "videoProgress": {},  # relative path -> {time, duration, finished, lastPlayed, count}
     "lastVideo": None,    # relative path of the video played most recently
+    "localPlaylists": [], # [{id, name, items: [relative paths], index, updatedAt}]
+    "activeLocalPlaylist": None,
 }
 
 _state_lock = threading.Lock()
