@@ -1,6 +1,6 @@
-# Cello Practice
+# Music Practice
 
-A small app for practising cello from two sources:
+A small app for practising one or more instruments (it started as a cello app):
 
 - **MuseScore files** in a folder on your computer: browse, search, open them in
   MuseScore with one click, or **play along** inside the app. It remembers which
@@ -37,6 +37,16 @@ A small app for practising cello from two sources:
   added to or removed from the playlist since then, it finds your video by its ID.
   There are also practice controls: speed (0.5× to 1.25×), ±5 s, and an **A–B loop**
   for drilling a passage.
+
+- **Several instruments.** Pick the instrument at the top, or choose "+ Add instrument…".
+  Each instrument has its own scores folder, videos folder, YouTube playlists, local
+  playlists, saved positions and practice log. Your original setup became **Cello**, and a
+  copy of the old settings file is kept as `~/.cello-practice/state.before-instruments.json`.
+- **Practice log.** Practice time is counted per instrument, automatically, while a score,
+  video or YouTube video plays. Use the **timer** at the top for practice without the app,
+  or add time on the **Practice log** tab. That tab shows today, the last 7 and 30 days,
+  your streak (days in a row with at least a minute), a chart of the last 4 weeks (also
+  available as a table), and all your instruments side by side.
 
 ## Requirements
 

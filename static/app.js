@@ -50,10 +50,11 @@ function timeAgo(ts) {
 
 /* ------------------------------------------------------------- tabs --- */
 function showTab(name) {
-  if (!["scores", "videos", "youtube"].includes(name)) name = "scores";
+  const TABS = ["scores", "videos", "youtube", "practice"];
+  if (!TABS.includes(name)) name = "scores";
   document.querySelectorAll(".tab").forEach((t) =>
     t.setAttribute("aria-selected", String(t.dataset.tab === name)));
-  for (const tab of ["scores", "videos", "youtube"]) $("#tab-" + tab).hidden = name !== tab;
+  for (const tab of TABS) $("#tab-" + tab).hidden = name !== tab;
   localStorage.setItem("cello-tab", name);
   // Only one thing plays at a time: pause (and save) whatever is in the other tabs.
   if (name !== "scores") play.pause();
@@ -64,6 +65,7 @@ function showTab(name) {
   }
   if (name === "youtube") yt.ensurePlayer();
   if (name === "videos") vids.onShow();
+  if (name === "practice") practiceView.render();
 }
 document.querySelectorAll(".tab").forEach((t) =>
   t.addEventListener("click", () => showTab(t.dataset.tab)));
@@ -1518,9 +1520,306 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) vids.
 window.addEventListener("pagehide", () => vids.save(true, true));
 vids.applySpeed();
 
+
+/* ======================================================= INSTRUMENTS === */
+function activeInstrument() {
+  return state.instruments.find((i) => i.id === state.activeInstrument) || state.instruments[0];
+}
+
+// Save everything that's in progress, then reload the page for the other
+// instrument: every tab then starts cleanly from that instrument's own state.
+async function leaveInstrument(action) {
+  try { yt.saveNow(); } catch { /* ignore */ }
+  vids.pause();
+  play.pause();
+  await practice.flush();
+  await action();
+  location.reload();
+}
+
+const instruments = {
+  fill() {
+    const sel = $("#instrument");
+    sel.replaceChildren(
+      ...state.instruments.map((i) => el("option", { value: i.id, textContent: i.name })),
+      el("option", { value: "__add", textContent: "+ Add instrument…" }));
+    sel.value = state.activeInstrument;
+    document.title = `${activeInstrument().name} · Music Practice`;
+  },
+  async add() {
+    const name = (prompt("Which instrument do you want to add? (e.g. Piano, Violin, Guitar)") || "").trim();
+    if (!name) { this.fill(); return; }
+    try {
+      await leaveInstrument(() => api.post("/api/instruments", { action: "add", name }));
+    } catch (e) { alert(e.message); this.fill(); }
+  },
+  async switchTo(id) {
+    if (id === state.activeInstrument) return;
+    await leaveInstrument(() => api.post("/api/instruments", { action: "switch", id }));
+  },
+  async rename(inst) {
+    const name = (prompt("New name for " + inst.name + ":", inst.name) || "").trim();
+    if (!name || name === inst.name) return;
+    try {
+      await api.post("/api/instruments", { action: "rename", id: inst.id, name });
+      inst.name = name;
+      this.fill();
+      practiceView.render();
+    } catch (e) { alert(e.message); }
+  },
+  async remove(inst) {
+    if (!confirm(`Delete ${inst.name}? Its folders settings, playlists, saved positions and practice log ` +
+      "are removed from the app. (Your files are not touched.)")) return;
+    try {
+      if (inst.id === state.activeInstrument) {
+        await leaveInstrument(() => api.post("/api/instruments", { action: "delete", id: inst.id }));
+      } else {
+        await api.post("/api/instruments", { action: "delete", id: inst.id });
+        state.instruments = state.instruments.filter((i) => i.id !== inst.id);
+        this.fill();
+        practiceView.render();
+      }
+    } catch (e) { alert(e.message); }
+  },
+};
+$("#instrument").addEventListener("change", () => {
+  const v = $("#instrument").value;
+  if (v === "__add") instruments.add();
+  else instruments.switchTo(v);
+});
+
+/* ========================================================== PRACTICE === */
+function dayKey(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function fmtDuration(sec) {
+  const m = Math.floor((sec || 0) / 60);
+  if (m < 60) return m + " min";
+  return Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
+}
+
+// Counts practice time for the current instrument: every second in which
+// something is playing (score, local video, YouTube) or the timer is running.
+const practice = {
+  pending: 0,          // seconds not yet sent to the server
+  day: dayKey(),
+  today: 0,
+  timerStart: null,    // when the timer was started (ms), if running
+  lastFlush: Date.now(),
+
+  init() {
+    this.today = state.practiceLog?.[this.day] || 0;
+    const t = Number(localStorage.getItem("practice-timer:" + state.activeInstrument));
+    if (t) this.timerStart = t;   // keeps running through a reload
+    this.show(false);
+    setInterval(() => this.tick(), 1000);
+  },
+
+  mediaPlaying() {
+    if (!play.audio.paused) return true;
+    if (!vids.video.paused && !vids.video.ended) return true;
+    try { return yt.ready && yt.player.getPlayerState() === YT.PlayerState.PLAYING; } catch { return false; }
+  },
+
+  tick() {
+    const d = dayKey();
+    if (d !== this.day) { this.flush(); this.day = d; this.today = 0; }
+    const media = this.mediaPlaying();
+    const counting = !!this.timerStart || media;
+    if (counting) { this.pending++; this.today++; }
+    this.show(counting);
+    if (this.pending && Date.now() - this.lastFlush > 30000) this.flush();
+  },
+
+  show(counting) {
+    $("#today-total").replaceChildren(
+      ...(counting ? [el("span", { className: "tracking", title: "Counting practice time" }), " "] : []),
+      fmtDuration(this.today));
+    const btn = $("#timer-btn");
+    if (this.timerStart) {
+      btn.textContent = "⏸ " + fmtTime((Date.now() - this.timerStart) / 1000);
+      btn.classList.add("running");
+      btn.title = "Stop the practice timer";
+    } else {
+      btn.textContent = "▶ Start timer";
+      btn.classList.remove("running");
+      btn.title = "Time practice you do without the app (scales, études…)";
+    }
+  },
+
+  toggleTimer() {
+    const key = "practice-timer:" + state.activeInstrument;
+    if (this.timerStart) { this.timerStart = null; localStorage.removeItem(key); this.flush(); }
+    else { this.timerStart = Date.now(); localStorage.setItem(key, String(this.timerStart)); }
+    this.show(this.mediaPlaying() || !!this.timerStart);
+  },
+
+  async flush(beacon = false) {
+    const seconds = this.pending;
+    if (!seconds) return;
+    this.pending = 0;
+    this.lastFlush = Date.now();
+    const body = { seconds, date: this.day };
+    if (beacon) {
+      navigator.sendBeacon("/api/practice", new Blob([JSON.stringify(body)], { type: "application/json" }));
+      return;
+    }
+    try { await api.post("/api/practice", body); }
+    catch { this.pending += seconds; }   // try again with the next flush
+  },
+};
+$("#timer-btn").addEventListener("click", () => practice.toggleTimer());
+document.addEventListener("visibilitychange", () => { if (document.hidden) practice.flush(true); });
+window.addEventListener("pagehide", () => practice.flush(true));
+
+const practiceView = {
+  showTable: false,
+
+  async render() {
+    await practice.flush();
+    let data;
+    try { data = await api.get("/api/practice"); } catch (e) { return; }
+    const me = data.instruments.find((i) => i.id === data.activeInstrument) || data.instruments[0];
+    const log = me.practiceLog;
+    $("#pr-title").textContent = `Practice log · ${me.name}`;
+    const days = (n) => [...Array(n)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - i); return dayKey(d); });
+    const sum = (lg, n) => days(n).reduce((t, k) => t + (lg[k] || 0), 0);
+    $("#pr-today").textContent = fmtDuration(log[dayKey()] || 0);
+    $("#pr-week").textContent = fmtDuration(sum(log, 7));
+    $("#pr-month").textContent = fmtDuration(sum(log, 30));
+    const st = this.streak(log);
+    $("#pr-streak").textContent = st.days + (st.days === 1 ? " day" : " days");
+    $("#pr-streak-sub").textContent = st.days && !st.includesToday ? "Practise today to keep it going" : st.days ? "Including today" : "";
+    this.chart(log);
+    this.instrumentsTable(data);
+    if (!$("#pr-add-date").value) $("#pr-add-date").value = dayKey();
+  },
+
+  // consecutive days with at least a minute of practice, ending today
+  // (or yesterday, if today has none yet)
+  streak(log) {
+    const d = new Date();
+    const practised = (k) => (log[k] || 0) >= 60;
+    const includesToday = practised(dayKey(d));
+    if (!includesToday) d.setDate(d.getDate() - 1);
+    let n = 0;
+    while (practised(dayKey(d))) { n++; d.setDate(d.getDate() - 1); }
+    return { days: n, includesToday };
+  },
+
+  chart(log) {
+    const N = 28;
+    const items = [...Array(N)].map((_, i) => {
+      const d = new Date(); d.setDate(d.getDate() - (N - 1 - i));
+      return { date: d, key: dayKey(d), min: (log[dayKey(d)] || 0) / 60 };
+    });
+    const max = Math.max(...items.map((x) => x.min), 1);
+    const step = [5, 10, 15, 30, 60, 120].find((s) => max / s <= 4) || 240;
+    const top = Math.ceil(max / step) * step;
+    const wrap = $("#pr-chart");
+    wrap.setAttribute("aria-label", `Minutes practised per day over the last ${N} days`);
+    const yaxis = el("div", { className: "yaxis" });
+    const plot = el("div", { className: "plot" });
+    for (let v = 0; v <= top; v += step) {
+      const pct = 100 - (v / top) * 100;
+      yaxis.append(Object.assign(el("span", { textContent: String(v) }), { style: `top:${pct}%` }));
+      if (v > 0) plot.append(Object.assign(el("div", { className: "grid" }), { style: `top:${pct}%` }));
+    }
+    const bars = el("div", { className: "bars" });
+    const today = dayKey();
+    items.forEach((it, i) => {
+      const slot = el("div", { className: "slot" + (it.key === today ? " today" : "") });
+      const bar = el("div", { className: "bar" });
+      bar.style.height = (it.min / top * 100) + "%";
+      slot.append(bar);
+      const label = it.date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+      if (it.key === today || i % 7 === 0) {
+        slot.append(el("span", { className: "xlab",
+          textContent: it.key === today ? "Today" : it.date.toLocaleDateString([], { day: "numeric", month: "short" }) }));
+      }
+      slot.addEventListener("mousemove", (e) => this.tip(e, `${label} · ${Math.round(it.min)} min`));
+      slot.addEventListener("mouseleave", () => this.tip(null));
+      bars.append(slot);
+    });
+    plot.append(bars);
+    wrap.replaceChildren(yaxis, plot);
+    wrap.parentElement.classList.add("chart-wrap");
+    // the same numbers as a table (accessible alternative)
+    const rows = items.slice().reverse().map((it) => el("tr", {},
+      el("td", { textContent: it.date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) }),
+      el("td", { className: "num", textContent: Math.round(it.min) + " min" })));
+    $("#pr-table").replaceChildren(el("tr", {}, el("th", { textContent: "Day" }), el("th", { className: "num", textContent: "Practised" })), ...rows);
+    $("#pr-chart").hidden = this.showTable;
+    $("#pr-table").hidden = !this.showTable;
+    $("#pr-table-toggle").textContent = this.showTable ? "Show as chart" : "Show as table";
+  },
+
+  dayName(key) {
+    if (!key) return "Not yet";
+    const y = new Date(); y.setDate(y.getDate() - 1);
+    if (key === dayKey()) return "Today";
+    if (key === dayKey(y)) return "Yesterday";
+    return new Date(key + "T12:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  },
+
+  tip(e, text) {
+    let t = document.querySelector(".tip");
+    if (!e) { t?.remove(); return; }
+    if (!t) { t = el("div", { className: "tip" }); document.body.append(t); }
+    t.textContent = text;
+    t.style.left = Math.min(e.clientX + 12, innerWidth - t.offsetWidth - 8) + "px";
+    t.style.top = e.clientY - 34 + "px";
+  },
+
+  instrumentsTable(data) {
+    const days7 = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - i); return dayKey(d); });
+    const head = el("tr", {}, ...["Instrument", "Today", "Last 7 days", "All time", "Last practised", ""].map((h, i) =>
+      el("th", { className: i >= 1 && i <= 3 ? "num" : "", textContent: h })));
+    const rows = data.instruments.map((inst) => {
+      const lg = inst.practiceLog;
+      const last = Object.keys(lg).filter((k) => lg[k] > 0).sort().pop();
+      const total = Object.values(lg).reduce((a, b) => a + b, 0);
+      const ops = el("td", { className: "row-ops" });
+      const mk = (txt, fn, cls = "") => { const b = el("button", { textContent: txt, className: cls }); b.addEventListener("click", fn); ops.append(b); };
+      const full = state.instruments.find((i) => i.id === inst.id) || inst;
+      if (inst.id !== data.activeInstrument) mk("Switch to", () => instruments.switchTo(inst.id));
+      mk("Rename", () => instruments.rename(full));
+      if (data.instruments.length > 1) mk("Delete", () => instruments.remove(full), "del");
+      return el("tr", { className: inst.id === data.activeInstrument ? "active" : "" },
+        el("td", { textContent: inst.name }),
+        el("td", { className: "num", textContent: fmtDuration(lg[dayKey()] || 0) }),
+        el("td", { className: "num", textContent: fmtDuration(days7.reduce((t, k) => t + (lg[k] || 0), 0)) }),
+        el("td", { className: "num", textContent: fmtDuration(total) }),
+        el("td", { textContent: this.dayName(last) }),
+        ops);
+    });
+    $("#pr-instruments").replaceChildren(head, ...rows);
+  },
+};
+$("#pr-table-toggle").addEventListener("click", () => { practiceView.showTable = !practiceView.showTable; practiceView.render(); });
+$("#inst-add").addEventListener("click", () => instruments.add());
+$("#pr-add").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const minutes = Number($("#pr-add-min").value), date = $("#pr-add-date").value;
+  if (!minutes || !date) return;
+  try {
+    await api.post("/api/practice", { seconds: minutes * 60, date });
+    if (date === practice.day) practice.today = Math.max(0, practice.today + minutes * 60);
+    $("#pr-add-msg").textContent = `${minutes > 0 ? "Added" : "Removed"} ${Math.abs(minutes)} min for ${activeInstrument().name}.`;
+    $("#pr-add-msg").className = "status ok";
+    practice.show(false);
+    practiceView.render();
+  } catch (e) {
+    $("#pr-add-msg").textContent = e.message;
+    $("#pr-add-msg").className = "status err";
+  }
+});
+
 /* ------------------------------------------------------------ start --- */
 (async function init() {
   state = await api.get("/api/state");
+  instruments.fill();
+  practice.init();
   $("#musescore-note").textContent = state.musescoreFound ? "" :
     "MuseScore wasn't found on this computer, so files will open in your default app and in-app previews are only available for PDFs.";
   if (state.musescoreLabel) $("#musescore-note").textContent = "Using " + state.musescoreLabel;

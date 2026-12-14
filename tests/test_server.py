@@ -73,7 +73,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(state["activePlaylist"], "a")
         # and it survives on disk
         on_disk = json.loads(self.cp.STATE_FILE.read_text())
-        self.assertEqual(on_disk["playlists"][0]["videoId"], "abc")
+        self.assertEqual(on_disk["data"][on_disk["activeInstrument"]]["playlists"][0]["videoId"], "abc")
 
     def test_path_traversal_refused(self):
         status, _ = self.req("/api/score-file?path=../secret.mscz")
@@ -178,6 +178,64 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.req("/")[0], 200)
         self.assertEqual(self.req("/static/app.js")[0], 200)
         self.assertEqual(self.req("/static/../cello_practice.py")[0], 404)
+
+
+class InstrumentTest(unittest.TestCase):
+    """Each instrument has its own folders, playlists and practice log."""
+
+    def setUp(self):
+        import importlib
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["CELLO_PRACTICE_HOME"] = self.tmp.name
+        import cello_practice
+        self.cp = importlib.reload(cello_practice)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_old_single_instrument_file_becomes_cello(self):
+        old = {"scoresDir": "/music/scores", "videosDir": "/music/videos", "musescorePath": "/bin/mscore",
+               "playlists": [{"id": "y", "listId": "PL1"}], "localPlaylists": [{"id": "l", "items": []}]}
+        self.cp.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        self.cp.STATE_FILE.write_text(json.dumps(old))
+        st = self.cp.load_state()
+        self.assertEqual([i["name"] for i in st["instruments"]], ["Cello"])
+        self.assertEqual(st["scoresDir"], "/music/scores")
+        self.assertEqual(st["playlists"][0]["listId"], "PL1")
+        self.assertEqual(st["musescorePath"], "/bin/mscore")
+        self.cp.update_state({"scoresDir": "/music/scores2"})   # writes the new layout
+        self.assertTrue((self.cp.DATA_DIR / "state.before-instruments.json").exists())
+        self.assertEqual(json.loads(self.cp.STATE_FILE.read_text())["version"], 2)
+
+    def test_instruments_are_separate(self):
+        self.cp.update_state({"scoresDir": "/cello/scores", "musescorePath": "/bin/ms"})
+        cello = self.cp.load_state()["activeInstrument"]
+        piano = self.cp.add_instrument("Piano")["id"]
+        st = self.cp.load_state()
+        self.assertEqual(st["activeInstrument"], piano)
+        self.assertEqual(st["scoresDir"], "")            # nothing carried over from cello
+        self.assertEqual(st["musescorePath"], "/bin/ms")  # global settings are shared
+        self.cp.update_state({"scoresDir": "/piano/scores"})
+        self.cp.switch_instrument(cello)
+        self.assertEqual(self.cp.load_state()["scoresDir"], "/cello/scores")
+        with self.assertRaises(ValueError):
+            self.cp.add_instrument("piano")               # duplicate name
+        self.cp.delete_instrument(piano)
+        self.assertEqual([i["name"] for i in self.cp.load_state()["instruments"]], ["Cello"])
+        with self.assertRaises(ValueError):
+            self.cp.delete_instrument(cello)              # can't delete the last one
+
+    def test_practice_log(self):
+        self.cp.log_practice(600, "2026-12-14")
+        self.cp.log_practice(90, "2026-12-14")
+        self.assertEqual(self.cp.log_practice(-60, "2026-12-14"), 630)
+        self.assertEqual(self.cp.log_practice(-5000, "2026-12-13"), 0)   # never below zero
+        self.cp.add_instrument("Violin")
+        self.cp.log_practice(300, "2026-12-14")
+        summary = {i["name"]: i["practiceLog"] for i in self.cp.practice_summary()["instruments"]}
+        self.assertEqual(summary, {"Cello": {"2026-12-14": 630}, "Violin": {"2026-12-14": 300}})
+        with self.assertRaises(ValueError):
+            self.cp.log_practice(10, "yesterday")
 
 
 class MuteTest(unittest.TestCase):

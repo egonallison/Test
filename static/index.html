@@ -3,17 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cello Practice</title>
+  <title>Music Practice</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header class="topbar">
-    <h1>Cello Practice</h1>
+    <h1>Music Practice</h1>
+    <label class="instrument-pick" title="Switch instrument">
+      <span class="sr-only">Instrument</span>
+      <select id="instrument"></select>
+    </label>
     <nav class="tabs" role="tablist">
       <button class="tab" role="tab" data-tab="scores" aria-selected="true">Scores</button>
       <button class="tab" role="tab" data-tab="videos" aria-selected="false">Videos</button>
       <button class="tab" role="tab" data-tab="youtube" aria-selected="false">YouTube</button>
+      <button class="tab" role="tab" data-tab="practice" aria-selected="false">Practice log</button>
     </nav>
+    <div class="timer" title="Practice time today for this instrument. Time counts automatically while something plays; use the timer for practice without the app.">
+      <span class="today-label">Today</span>
+      <span id="today-total" class="today-total">0 min</span>
+      <button id="timer-btn" class="btn small">▶ Start timer</button>
+    </div>
   </header>
 
   <!-- ============================ SCORES ============================ -->
@@ -241,6 +251,53 @@
         </div>
         <p id="yt-saved" class="muted small"></p>
         <ol id="yt-videos" class="video-list"></ol>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================ PRACTICE =========================== -->
+  <main id="tab-practice" class="panel single" hidden>
+    <section class="practice-main">
+      <div class="practice-head">
+        <h2 id="pr-title">Practice log</h2>
+        <p class="muted small">Time counts automatically while a score, video or YouTube video is playing,
+          and while the timer at the top is running.</p>
+      </div>
+      <div class="tiles">
+        <div class="tile"><span class="tile-label">Today</span><span id="pr-today" class="tile-value">–</span></div>
+        <div class="tile"><span class="tile-label">Last 7 days</span><span id="pr-week" class="tile-value">–</span></div>
+        <div class="tile"><span class="tile-label">Last 30 days</span><span id="pr-month" class="tile-value">–</span></div>
+        <div class="tile"><span class="tile-label">Streak</span><span id="pr-streak" class="tile-value">–</span>
+          <span id="pr-streak-sub" class="tile-sub"></span></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Minutes per day <span class="muted small">· last 4 weeks</span></h3>
+          <button id="pr-table-toggle" class="btn small">Show as table</button>
+        </div>
+        <div id="pr-chart" class="chart" role="img"></div>
+        <table id="pr-table" class="data-table" hidden></table>
+      </div>
+
+      <div class="cols">
+        <div class="card">
+          <h3>All instruments</h3>
+          <table id="pr-instruments" class="data-table"></table>
+          <div class="inst-actions">
+            <button id="inst-add" class="btn small primary">+ Add instrument</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Add practice done away from the app</h3>
+          <form id="pr-add" class="pr-add">
+            <label>Date <input id="pr-add-date" type="date" required></label>
+            <label>Minutes <input id="pr-add-min" type="number" min="-600" max="600" step="1" value="30" required></label>
+            <button class="btn primary" type="submit">Add</button>
+          </form>
+          <p class="muted small">Logged for the instrument selected at the top. Use a negative number to correct a mistake.</p>
+          <p id="pr-add-msg" class="status"></p>
+        </div>
       </div>
     </section>
   </main>

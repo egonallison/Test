@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Cello Practice: a small local web app for practising from MuseScore files
-and YouTube playlists.
+"""Music Practice: a small local web app for practising one or more instruments
+from MuseScore files, local videos and YouTube playlists, with practice time
+tracked per instrument.
 
 Run:  python3 cello_practice.py --scores ~/Documents/MuseScore4/Scores
 Then open http://localhost:8765 (it opens automatically).
@@ -48,54 +49,231 @@ MEDIA_TYPES = {
 }
 # Listed too, but browsers can't play them: offered as "open in your video player".
 OTHER_MEDIA = {".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".3gp", ".vob", ".ts", ".wma"}
-DEFAULT_VIDEO_DIRS = ("~/Videos/Cello Backtrack", "~/Videos/Cello Backtracks", "~/Videos")
+DEFAULT_VIDEO_DIRS = ("~/Videos/Cello Backtrack", "~/Videos/Cello Backtracks", "~/Videos")  # for old playlists
 
-DEFAULT_STATE = {
-    "scoresDir": "",
-    "playlists": [],      # [{id, name, listId, index, videoId, time, updatedAt}]
-    "activePlaylist": None,
-    "scoreHistory": {},   # relative path -> {lastOpened, count}
-    "musescorePath": "",  # optional: a specific MuseScore executable to use
-    "videosDir": "",
-    "videoProgress": {},  # relative path -> {time, duration, finished, lastPlayed, count}
-    "lastVideo": None,    # relative path of the video played most recently
-    "localPlaylists": [], # [{id, name, items: [relative paths], index, updatedAt}]
-    "activeLocalPlaylist": None,
+# Settings shared by every instrument.
+GLOBAL_DEFAULTS = {
+    "musescorePath": "",       # optional: a specific MuseScore executable to use
+    "instruments": [],         # [{id, name}]
+    "activeInstrument": None,
 }
+# Everything else belongs to one instrument: its folders, playlists and progress.
+INSTRUMENT_DEFAULTS = {
+    "scoresDir": "",
+    "playlists": [],           # YouTube: [{id, name, listId, index, videoId, time, videos, updatedAt}]
+    "activePlaylist": None,
+    "scoreHistory": {},        # score path -> {lastOpened, count}
+    "videosDir": "",
+    "videoProgress": {},       # full video path -> {time, duration, finished, lastPlayed, count}
+    "lastVideo": None,         # full path of the video played most recently
+    "localPlaylists": [],      # [{id, name, items: [full paths], index, updatedAt}]
+    "activeLocalPlaylist": None,
+    "practiceLog": {},         # "YYYY-MM-DD" -> seconds practised that day
+}
+DEFAULT_STATE = {**GLOBAL_DEFAULTS, **INSTRUMENT_DEFAULTS}
+FIRST_INSTRUMENT = "Cello"
 
-_state_lock = threading.Lock()
+_state_lock = threading.RLock()
 
 
 # ---------------------------------------------------------------- state ----
+#
+# state.json holds {"version": 2, global settings..., "data": {instrument id: {...}}}.
+# load_state() returns a flat view: the global settings plus the *active*
+# instrument's settings, so the rest of the program doesn't need to care
+# which instrument is selected.
 
-def load_state() -> dict:
-    state = json.loads(json.dumps(DEFAULT_STATE))
+def _copy(value):
+    return json.loads(json.dumps(value))
+
+
+def _new_id(name: str, taken) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "instrument"
+    ident, n = base, 2
+    while ident in taken:
+        ident, n = f"{base}-{n}", n + 1
+    return ident
+
+
+def _read_raw() -> dict:
     try:
         with open(STATE_FILE, encoding="utf-8") as f:
             saved = json.load(f)
-        if isinstance(saved, dict):
-            state.update({k: v for k, v in saved.items() if k in DEFAULT_STATE})
+        if not isinstance(saved, dict):
+            saved = {}
     except (FileNotFoundError, json.JSONDecodeError):
-        pass
-    return state
+        saved = {}
+    if saved.get("version") != 2:
+        # Before instruments existed everything was one flat (cello) state: keep a
+        # backup, then move it into the first instrument.
+        if saved and STATE_FILE.exists():
+            backup = STATE_FILE.with_name("state.before-instruments.json")
+            if not backup.exists():
+                shutil.copy(STATE_FILE, backup)
+        first = {"id": _new_id(FIRST_INSTRUMENT, ()), "name": FIRST_INSTRUMENT}
+        saved = {
+            "version": 2,
+            "musescorePath": saved.get("musescorePath", ""),
+            "instruments": [first],
+            "activeInstrument": first["id"],
+            "data": {first["id"]: {k: saved[k] for k in INSTRUMENT_DEFAULTS if k in saved}},
+        }
+    saved.setdefault("data", {})
+    if not saved.get("instruments"):
+        first = {"id": _new_id(FIRST_INSTRUMENT, ()), "name": FIRST_INSTRUMENT}
+        saved["instruments"] = [first]
+    ids = [i["id"] for i in saved["instruments"]]
+    if saved.get("activeInstrument") not in ids:
+        saved["activeInstrument"] = ids[0]
+    for i in ids:
+        saved["data"].setdefault(i, {})
+    return saved
 
 
-def save_state(state: dict) -> None:
+def _write_raw(raw: dict) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     tmp = STATE_FILE.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
+        json.dump(raw, f, indent=2)
     os.replace(tmp, STATE_FILE)  # atomic, so a crash never corrupts progress
+
+
+def load_state() -> dict:
+    with _state_lock:
+        raw = _read_raw()
+        state = _copy(DEFAULT_STATE)
+        for k in GLOBAL_DEFAULTS:
+            if k in raw:
+                state[k] = raw[k]
+        for k, v in raw["data"][raw["activeInstrument"]].items():
+            if k in INSTRUMENT_DEFAULTS:
+                state[k] = v
+        return state
+
+
+def _apply(raw: dict, changes: dict) -> None:
+    data = raw["data"][raw["activeInstrument"]]
+    for key, value in changes.items():
+        if key in ("instruments", "activeInstrument"):
+            continue                      # only changed through the instrument functions
+        if key in GLOBAL_DEFAULTS:
+            raw[key] = value
+        elif key in INSTRUMENT_DEFAULTS:
+            data[key] = value
+
+
+def save_state(state: dict) -> None:
+    """Save a (modified) flat state from load_state() back to the active instrument."""
+    with _state_lock:
+        raw = _read_raw()
+        _apply(raw, state)
+        _write_raw(raw)
 
 
 def update_state(changes: dict) -> dict:
     with _state_lock:
-        state = load_state()
-        for key, value in changes.items():
-            if key in DEFAULT_STATE:
-                state[key] = value
-        save_state(state)
-        return state
+        raw = _read_raw()
+        _apply(raw, changes)
+        _write_raw(raw)
+        return load_state()
+
+
+# ---------------------------------------------------------- instruments ----
+
+def guess_folders(name: str) -> dict:
+    """Sensible starting folders for a new instrument, if they exist."""
+    found = {}
+    for guess in (f"~/Videos/{name} Backtrack", f"~/Videos/{name} Backtracks", f"~/Videos/{name}"):
+        g = Path(guess).expanduser()
+        if g.is_dir():
+            found["videosDir"] = str(g)
+            break
+    for guess in (f"~/Documents/MuseScore4/Scores/{name}", f"~/Documents/MuseScore3/Scores/{name}",
+                  "~/Documents/MuseScore4/Scores", "~/Documents/MuseScore3/Scores"):
+        g = Path(guess).expanduser()
+        if g.is_dir():
+            found["scoresDir"] = str(g)
+            break
+    return found
+
+
+def add_instrument(name: str) -> dict:
+    name = " ".join(str(name).split())[:40]
+    if not name:
+        raise ValueError("Give the instrument a name")
+    with _state_lock:
+        raw = _read_raw()
+        if any(i["name"].lower() == name.lower() for i in raw["instruments"]):
+            raise ValueError(f"You already have {name}")
+        inst = {"id": _new_id(name, raw["data"]), "name": name}
+        raw["instruments"].append(inst)
+        raw["data"][inst["id"]] = guess_folders(name)
+        raw["activeInstrument"] = inst["id"]
+        _write_raw(raw)
+        return inst
+
+
+def rename_instrument(ident: str, name: str) -> None:
+    name = " ".join(str(name).split())[:40]
+    if not name:
+        raise ValueError("Give the instrument a name")
+    with _state_lock:
+        raw = _read_raw()
+        for i in raw["instruments"]:
+            if i["id"] == ident:
+                i["name"] = name
+                _write_raw(raw)
+                return
+        raise ValueError("No such instrument")
+
+
+def delete_instrument(ident: str) -> None:
+    with _state_lock:
+        raw = _read_raw()
+        if len(raw["instruments"]) <= 1:
+            raise ValueError("You need at least one instrument")
+        if ident not in raw["data"]:
+            raise ValueError("No such instrument")
+        raw["instruments"] = [i for i in raw["instruments"] if i["id"] != ident]
+        raw["data"].pop(ident, None)
+        if raw["activeInstrument"] == ident:
+            raw["activeInstrument"] = raw["instruments"][0]["id"]
+        _write_raw(raw)
+
+
+def switch_instrument(ident: str) -> None:
+    with _state_lock:
+        raw = _read_raw()
+        if ident not in raw["data"]:
+            raise ValueError("No such instrument")
+        raw["activeInstrument"] = ident
+        _write_raw(raw)
+
+
+def log_practice(seconds: float, day: str) -> int:
+    """Add practice time to the active instrument for `day` (YYYY-MM-DD, the
+    browser's local date). Negative values correct mistakes; a day never goes below 0."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or ""):
+        raise ValueError("Bad date")
+    seconds = max(-24 * 3600, min(24 * 3600, float(seconds)))
+    with _state_lock:
+        raw = _read_raw()
+        log = raw["data"][raw["activeInstrument"]].setdefault("practiceLog", {})
+        total = max(0, min(24 * 3600, round(log.get(day, 0) + seconds)))
+        if total:
+            log[day] = total
+        else:
+            log.pop(day, None)
+        _write_raw(raw)
+        return total
+
+
+def practice_summary() -> dict:
+    raw = _read_raw()
+    return {"activeInstrument": raw["activeInstrument"],
+            "instruments": [{"id": i["id"], "name": i["name"],
+                             "practiceLog": raw["data"].get(i["id"], {}).get("practiceLog", {})}
+                            for i in raw["instruments"]]}
 
 
 # --------------------------------------------------------------- scores ----
@@ -857,6 +1035,8 @@ class Handler(BaseHTTPRequestHandler):
                 state["musescoreLabel"] = ms["label"] if ms else None
                 state["scoresDirValid"] = scores_root() is not None
                 return self._json(state)
+            if url.path == "/api/practice":
+                return self._json(practice_summary())
             if url.path == "/api/scores":
                 return self._json({"scores": list_scores()})
             if url.path == "/api/score-file":
@@ -920,6 +1100,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(f"Folder not found: {d}")
                 update_state({"scoresDir": str(p.resolve())})
                 return self._json({"ok": True, "scoresDir": str(p.resolve())})
+            if url.path == "/api/instruments":
+                action = body.get("action")
+                if action == "add":
+                    return self._json({"ok": True, "instrument": add_instrument(body.get("name", ""))})
+                if action == "rename":
+                    rename_instrument(str(body.get("id")), body.get("name", ""))
+                elif action == "delete":
+                    delete_instrument(str(body.get("id")))
+                elif action == "switch":
+                    switch_instrument(str(body.get("id")))
+                else:
+                    return self._error("Unknown action")
+                return self._json({"ok": True})
+            if url.path == "/api/practice":
+                total = log_practice(float(body.get("seconds") or 0), str(body.get("date", "")))
+                return self._json({"ok": True, "total": total})
             if url.path == "/api/videos-dir":
                 d = str(body.get("dir", "")).strip()
                 p = Path(d).expanduser()
@@ -971,30 +1167,26 @@ def main(argv=None):
     parser.add_argument("--no-browser", action="store_true", help="don't open a browser window")
     args = parser.parse_args(argv)
 
+    # Before any folder change, so old playlists resolve against the old folder.
+    migrate_video_paths()
+    state = load_state()
+    active = next(i for i in state["instruments"] if i["id"] == state["activeInstrument"])
     if args.scores:
         p = Path(args.scores).expanduser()
         if not p.is_dir():
             sys.exit(f"Scores folder not found: {p}")
         update_state({"scoresDir": str(p.resolve())})
-    elif not load_state().get("scoresDir"):
-        for guess in ("~/Documents/MuseScore4/Scores", "~/Documents/MuseScore3/Scores"):
-            g = Path(guess).expanduser()
-            if g.is_dir():
-                update_state({"scoresDir": str(g)})
-                break
-
-    migrate_video_paths()   # before any folder change, so old playlists resolve against the old folder
     if args.videos:
         v = Path(args.videos).expanduser()
         if not v.is_dir():
             sys.exit(f"Videos folder not found: {v}")
         update_state({"videosDir": str(v.resolve())})
-    elif not load_state().get("videosDir"):
-        for guess in DEFAULT_VIDEO_DIRS:
-            g = Path(guess).expanduser()
-            if g.is_dir():
-                update_state({"videosDir": str(g)})
-                break
+    guesses = guess_folders(active["name"])
+    if active["name"].lower() == "cello" and "videosDir" not in guesses and Path("~/Videos").expanduser().is_dir():
+        guesses["videosDir"] = str(Path("~/Videos").expanduser())
+    missing = {k: v for k, v in guesses.items() if not load_state().get(k)}
+    if missing:
+        update_state(missing)
 
     if args.musescore is not None:
         m = Path(args.musescore).expanduser()
@@ -1005,7 +1197,9 @@ def main(argv=None):
     server = make_server(args.port)
     # "localhost" (not 127.0.0.1) so YouTube accepts the embedded player's origin.
     url = f"http://localhost:{args.port}"
-    print(f"Cello Practice running at {url}  (Ctrl+C to stop)")
+    print(f"Music Practice running at {url}  (Ctrl+C to stop)")
+    print(f"Instrument: {active['name']}" + (f"  (you have {len(state['instruments'])} - switch in the app)"
+                                            if len(state["instruments"]) > 1 else ""))
     print(f"Scores folder: {load_state().get('scoresDir') or '(not set - choose one in the app)'}")
     print(f"Videos folder: {load_state().get('videosDir') or '(not set - choose one in the app)'}")
     print("Looking for MuseScore…", end=" ", flush=True)
