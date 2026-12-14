@@ -17,6 +17,13 @@ A small app for practising cello from two sources:
 
   MuseScore itself makes the audio and page images. The first time you open a piece,
   this takes a few seconds to a minute, and after that it's cached.
+- **Local videos and backing tracks** in a folder on your computer (by default
+  `~/Videos/Cello Backtrack`): `.mp4`, `.webm`, `.mov`, `.mkv`, `.mp3`, `.m4a`,
+  `.wav`, `.ogg` and `.flac`. Subfolders show up as groups. It **remembers where you stopped in
+  each video**, and which one you played last, and picks up from there. Videos you
+  finished get a ✓. You also get speed (slower without changing pitch), ±5 s, an A–B
+  loop, and "play the next one when it ends". Formats browsers can't play (such as `.avi`
+  and `.wmv`) are listed with a button to open them in your usual video player.
 - **YouTube playlists**: add any playlist link. The app saves **which video you were
   on and where in that video**, every few seconds and whenever you pause, switch
   playlists or close the page. Next time it picks up from that spot. If videos were
@@ -51,6 +58,9 @@ python3 cello_practice.py
 
 You can also change the folder in the app with the **Change** button. Subfolders
 are included, and they show up as groups (for example "Suzuki Book 2").
+
+Choose another videos folder with `--videos /path/to/folder`, or with **Change** on the
+Videos tab.
 
 Options: `--port 9000` and `--no-browser`.
 

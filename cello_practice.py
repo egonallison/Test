@@ -39,12 +39,26 @@ CACHE_DIR = DATA_DIR / "cache"
 SCORE_EXTENSIONS = {".mscz", ".mscx", ".musicxml", ".mxl", ".xml", ".pdf"}
 MUSESCORE_EXTENSIONS = {".mscz", ".mscx"}
 
+# Media the browser can usually play itself, with the type to serve it as.
+MEDIA_TYPES = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
+    ".mkv": "video/webm", ".ogv": "video/ogg",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".wav": "audio/wav",
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac",
+}
+# Listed too, but browsers can't play them: offered as "open in your video player".
+OTHER_MEDIA = {".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".3gp", ".vob", ".ts", ".wma"}
+DEFAULT_VIDEO_DIRS = ("~/Videos/Cello Backtrack", "~/Videos/Cello Backtracks", "~/Videos")
+
 DEFAULT_STATE = {
     "scoresDir": "",
     "playlists": [],      # [{id, name, listId, index, videoId, time, updatedAt}]
     "activePlaylist": None,
     "scoreHistory": {},   # relative path -> {lastOpened, count}
     "musescorePath": "",  # optional: a specific MuseScore executable to use
+    "videosDir": "",
+    "videoProgress": {},  # relative path -> {time, duration, finished, lastPlayed, count}
+    "lastVideo": None,    # relative path of the video played most recently
 }
 
 _state_lock = threading.Lock()
@@ -84,24 +98,94 @@ def update_state(changes: dict) -> dict:
 
 # --------------------------------------------------------------- scores ----
 
-def scores_root() -> Path | None:
-    d = load_state().get("scoresDir")
+def _root(key: str) -> Path | None:
+    d = load_state().get(key)
     if not d:
         return None
     p = Path(d).expanduser()
     return p if p.is_dir() else None
 
 
-def resolve_score(rel: str) -> Path:
-    """Map a relative path from the browser to a file inside the scores dir."""
-    root = scores_root()
+def scores_root() -> Path | None:
+    return _root("scoresDir")
+
+
+def videos_root() -> Path | None:
+    return _root("videosDir")
+
+
+def _resolve_in(root: Path | None, rel: str, what: str) -> Path:
+    """Map a relative path from the browser to a file inside `root` (and only there)."""
     if root is None:
-        raise PermissionError("No scores folder configured")
+        raise PermissionError(f"No {what} folder configured")
     root = root.resolve()
     target = (root / rel).resolve()
     if root not in target.parents or not target.is_file():
-        raise PermissionError("File is not inside the scores folder")
+        raise PermissionError(f"File is not inside the {what} folder")
     return target
+
+
+def resolve_score(rel: str) -> Path:
+    return _resolve_in(scores_root(), rel, "scores")
+
+
+def resolve_video(rel: str) -> Path:
+    return _resolve_in(videos_root(), rel, "videos")
+
+
+def list_videos() -> list[dict]:
+    root = videos_root()
+    if root is None:
+        return []
+    progress = load_state().get("videoProgress", {})
+    items = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames, key=str.lower):
+            ext = os.path.splitext(name)[1].lower()
+            if name.startswith(".") or (ext not in MEDIA_TYPES and ext not in OTHER_MEDIA):
+                continue
+            full = Path(dirpath) / name
+            rel = full.relative_to(root).as_posix()
+            st = full.stat()
+            items.append({
+                "path": rel, "name": os.path.splitext(name)[0], "folder": os.path.dirname(rel),
+                "ext": ext, "size": st.st_size, "modified": st.st_mtime,
+                "playable": ext in MEDIA_TYPES,
+                "audio": MEDIA_TYPES.get(ext, "").startswith("audio/"),
+                "progress": progress.get(rel),
+            })
+    return items
+
+
+def save_video_progress(rel: str, t: float, duration: float, finished: bool, started: bool) -> dict:
+    with _state_lock:
+        state = load_state()
+        prog = state.setdefault("videoProgress", {})
+        entry = prog.get(rel) or {"count": 0}
+        entry["time"] = max(0.0, float(t))
+        if duration:
+            entry["duration"] = float(duration)
+        entry["finished"] = bool(finished)
+        entry["lastPlayed"] = time.time()
+        if started:
+            entry["count"] = entry.get("count", 0) + 1
+        prog[rel] = entry
+        state["lastVideo"] = rel
+        save_state(state)
+        return entry
+
+
+def open_with_default_app(path: Path) -> None:
+    system = platform.system()
+    if system == "Darwin":
+        subprocess.Popen(["open", str(path)])
+    elif system == "Windows":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        raise FileNotFoundError("No app found to open this file")
 
 
 def list_scores() -> list[dict]:
@@ -613,6 +697,45 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _stream(self, path: Path, content_type: str):
+        """Send a (possibly large) media file, honouring Range requests so the
+        browser can seek without downloading the whole file."""
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", "").strip())
+        partial = bool(m and (m.group(1) or m.group(2)))
+        if partial:
+            if m.group(1):
+                start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+            else:                                   # "bytes=-500": the last 500 bytes
+                start = max(0, size - int(m.group(2)))
+            if start >= size or start > end:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+        self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass   # the browser cancelled (e.g. it seeked elsewhere): normal for media
+
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
         if not length:
@@ -654,6 +777,15 @@ class Handler(BaseHTTPRequestHandler):
                 if path.suffix.lower() in (".musicxml", ".xml"):
                     ctype = "application/xml"
                 return self._file(path, ctype)
+            if url.path == "/api/videos":
+                return self._json({"videos": list_videos(), "videosDir": load_state().get("videosDir"),
+                                   "videosDirValid": videos_root() is not None,
+                                   "lastVideo": load_state().get("lastVideo")})
+            if url.path == "/api/video-file":
+                path = resolve_video(q.get("path", [""])[0])
+                ctype = MEDIA_TYPES.get(path.suffix.lower()) or mimetypes.guess_type(str(path))[0] \
+                    or "application/octet-stream"
+                return self._stream(path, ctype)
             if url.path == "/api/youtube/playlist":
                 try:
                     return self._json(youtube_playlist(q.get("list", [""])[0]))
@@ -696,6 +828,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error(f"Folder not found: {d}")
                 update_state({"scoresDir": str(p.resolve())})
                 return self._json({"ok": True, "scoresDir": str(p.resolve())})
+            if url.path == "/api/videos-dir":
+                d = str(body.get("dir", "")).strip()
+                p = Path(d).expanduser()
+                if not p.is_dir():
+                    return self._error(f"Folder not found: {d}")
+                update_state({"videosDir": str(p.resolve())})
+                return self._json({"ok": True, "videosDir": str(p.resolve())})
+            if url.path == "/api/video-progress":
+                rel = str(body.get("path", ""))
+                resolve_video(rel)
+                entry = save_video_progress(rel, float(body.get("time") or 0), float(body.get("duration") or 0),
+                                            bool(body.get("finished")), bool(body.get("started")))
+                return self._json({"ok": True, "progress": entry})
+            if url.path == "/api/open-video":
+                open_with_default_app(resolve_video(str(body.get("path", ""))))
+                return self._json({"ok": True})
             if url.path == "/api/open":
                 rel = str(body.get("path", ""))
                 path = resolve_score(rel)
@@ -717,12 +865,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True   # a video still streaming must not block Ctrl+C
+    return server
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Cello practice helper")
     parser.add_argument("--scores", help="folder containing your MuseScore files (remembered)")
+    parser.add_argument("--videos", help="folder containing practice videos / backing tracks (remembered)")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--musescore", help="path to the MuseScore executable to use (remembered); "
                         "by default the newest installed MuseScore is used")
@@ -741,6 +892,18 @@ def main(argv=None):
                 update_state({"scoresDir": str(g)})
                 break
 
+    if args.videos:
+        v = Path(args.videos).expanduser()
+        if not v.is_dir():
+            sys.exit(f"Videos folder not found: {v}")
+        update_state({"videosDir": str(v.resolve())})
+    elif not load_state().get("videosDir"):
+        for guess in DEFAULT_VIDEO_DIRS:
+            g = Path(guess).expanduser()
+            if g.is_dir():
+                update_state({"videosDir": str(g)})
+                break
+
     if args.musescore is not None:
         m = Path(args.musescore).expanduser()
         if args.musescore and not m.exists():
@@ -752,6 +915,7 @@ def main(argv=None):
     url = f"http://localhost:{args.port}"
     print(f"Cello Practice running at {url}  (Ctrl+C to stop)")
     print(f"Scores folder: {load_state().get('scoresDir') or '(not set - choose one in the app)'}")
+    print(f"Videos folder: {load_state().get('videosDir') or '(not set - choose one in the app)'}")
     print("Looking for MuseScore…", end=" ", flush=True)
     ms = find_musescore()
     print(f"using {ms['label']}" if ms else "not found (files will open in your default app)")

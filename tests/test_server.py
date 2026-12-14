@@ -30,6 +30,12 @@ class ServerTest(unittest.TestCase):
         (cls.scores / "notes.txt").write_text("ignored")
         (base / "secret.mscz").write_bytes(b"secret")
         cls.cp.update_state({"scoresDir": str(cls.scores)})
+        cls.videos = base / "Cello Backtrack"
+        (cls.videos / "Suzuki").mkdir(parents=True)
+        (cls.videos / "Suzuki" / "Minuet.mp4").write_bytes(bytes(range(256)) * 4)
+        (cls.videos / "Old.avi").write_bytes(b"avi")
+        (cls.videos / "readme.txt").write_text("ignored")
+        cls.cp.update_state({"videosDir": str(cls.videos)})
 
         cls.server = cls.cp.make_server(0)
         cls.port = cls.server.server_address[1]
@@ -89,6 +95,31 @@ class ServerTest(unittest.TestCase):
         self.req("/api/opened", {"path": "Etude.pdf"})
         h = json.loads(self.req("/api/state")[1])["scoreHistory"]["Etude.pdf"]
         self.assertEqual(h["count"], 2)
+
+    def test_lists_videos(self):
+        vids = {v["path"]: v for v in json.loads(self.req("/api/videos")[1])["videos"]}
+        self.assertEqual(sorted(vids), ["Old.avi", "Suzuki/Minuet.mp4"])
+        self.assertTrue(vids["Suzuki/Minuet.mp4"]["playable"])
+        self.assertFalse(vids["Old.avi"]["playable"])
+
+    def test_video_range_request(self):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/video-file?path=Suzuki/Minuet.mp4",
+                                   headers={"Range": "bytes=10-19"})
+        with urllib.request.urlopen(r) as resp:
+            self.assertEqual(resp.status, 206)
+            self.assertEqual(resp.headers["Content-Range"], "bytes 10-19/1024")
+            self.assertEqual(resp.read(), bytes(range(10, 20)))
+        status, body = self.req("/api/video-file?path=Suzuki/Minuet.mp4")
+        self.assertEqual((status, len(body)), (200, 1024))
+        self.assertEqual(self.req("/api/video-file?path=../Scores/Etude.pdf")[0], 403)
+
+    def test_video_progress_saved(self):
+        self.req("/api/video-progress", {"path": "Suzuki/Minuet.mp4", "time": 83.5, "duration": 200,
+                                         "finished": False, "started": True})
+        st = json.loads(self.req("/api/state")[1])
+        self.assertEqual(st["lastVideo"], "Suzuki/Minuet.mp4")
+        self.assertEqual(st["videoProgress"]["Suzuki/Minuet.mp4"]["time"], 83.5)
+        self.assertEqual(st["videoProgress"]["Suzuki/Minuet.mp4"]["count"], 1)
 
     def test_static_pages(self):
         self.assertEqual(self.req("/")[0], 200)

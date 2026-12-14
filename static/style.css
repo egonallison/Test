@@ -167,3 +167,13 @@ input[type=text], input[type=search], select {
 .video-list .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .video-list .d { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.85rem; }
 .video-list li.muted { padding: 0.45rem 0.75rem; }
+
+/* local videos */
+.video-wrap { width: 100%; max-width: 1000px; background: #000; border-radius: var(--radius); overflow: hidden; }
+.video-wrap video { display: block; width: 100%; max-height: 62vh; background: #000; }
+.video-wrap.audio video { height: 54px; }
+.unplayable { max-width: 1000px; margin-top: 0.75rem; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.unplayable p { margin: 0 0 0.6rem; }
+.score-item .bar { position: relative; width: 44px; height: 4px; border-radius: 2px; background: var(--line); flex-shrink: 0; overflow: hidden; }
+.score-item .bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.score-item .done { color: var(--ok); font-size: 0.8rem; flex-shrink: 0; }

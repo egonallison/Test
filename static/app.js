@@ -50,13 +50,20 @@ function timeAgo(ts) {
 
 /* ------------------------------------------------------------- tabs --- */
 function showTab(name) {
+  if (!["scores", "videos", "youtube"].includes(name)) name = "scores";
   document.querySelectorAll(".tab").forEach((t) =>
     t.setAttribute("aria-selected", String(t.dataset.tab === name)));
-  $("#tab-scores").hidden = name !== "scores";
-  $("#tab-youtube").hidden = name !== "youtube";
+  for (const tab of ["scores", "videos", "youtube"]) $("#tab-" + tab).hidden = name !== tab;
   localStorage.setItem("cello-tab", name);
-  if (name === "youtube") { yt.ensurePlayer(); play.pause(); }
-  else yt.saveNow();
+  // Only one thing plays at a time: pause (and save) whatever is in the other tabs.
+  if (name !== "scores") play.pause();
+  if (name !== "videos") vids.pause();
+  if (name !== "youtube") {
+    yt.saveNow();
+    if (yt.ready) { try { yt.player.pauseVideo(); } catch { /* not loaded */ } }
+  }
+  if (name === "youtube") yt.ensurePlayer();
+  if (name === "videos") vids.onShow();
 }
 document.querySelectorAll(".tab").forEach((t) =>
   t.addEventListener("click", () => showTab(t.dataset.tab)));
@@ -967,6 +974,276 @@ document.addEventListener("keydown", (e) => {
 $("#pa-speed").value = localStorage.getItem("cello-speed") || 100;
 $("#pa-countin").checked = !!localStorage.getItem("cello-countin");
 requestAnimationFrame(() => play.tick());
+
+
+/* ====================================================== LOCAL VIDEOS === */
+const vids = {
+  all: [],
+  current: null,
+  video: $("#v-player"),
+  loop: { a: null, b: null },
+  restored: false,    // true once the saved position has been applied
+  started: false,     // counted as a practice session already?
+  lastSaved: 0,
+  loaded: false,
+
+  async load() {
+    const r = await api.get("/api/videos");
+    this.all = r.videos;
+    this.dir = r.videosDir;
+    this.dirValid = r.videosDirValid;
+    this.lastVideo = r.lastVideo;
+    this.loaded = true;
+    this.render();
+  },
+
+  async onShow() {
+    if (!this.loaded) await this.load();
+    // Continue where you left off: show the last video (paused, at the saved time).
+    if (!this.current && this.lastVideo) {
+      const v = this.all.find((x) => x.path === this.lastVideo);
+      if (v) this.select(v, false);
+    }
+  },
+
+  // Videos in the order shown (folder by folder, A–Z): used for Prev/Next.
+  ordered() {
+    return [...this.all].sort((a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  },
+
+  render() {
+    $("#videos-dir").textContent = this.dir || "not set";
+    const q = $("#v-search").value.trim().toLowerCase();
+    const sort = $("#v-sort").value;
+    const list = $("#v-list"), recent = $("#v-recent");
+    list.replaceChildren();
+    recent.replaceChildren();
+    if (!this.dirValid) {
+      list.append(el("p", { className: "muted", textContent: "Choose the folder with your practice videos (click Change above)." }));
+      return;
+    }
+    if (!this.all.length) {
+      list.append(el("p", { className: "muted", textContent: "No video or audio files found in this folder." }));
+      return;
+    }
+    let items = this.ordered().filter((v) => !q || v.path.toLowerCase().includes(q));
+    const recentItems = this.all.filter((v) => v.progress?.lastPlayed)
+      .sort((a, b) => b.progress.lastPlayed - a.progress.lastPlayed).slice(0, 5);
+    if (!q && sort === "name" && recentItems.length) {
+      recent.append(el("p", { className: "section-title", textContent: "Continue practising" }));
+      recentItems.forEach((v) => recent.append(this.item(v, true)));
+    }
+    if (sort === "recent") items.sort((a, b) => (b.progress?.lastPlayed || 0) - (a.progress?.lastPlayed || 0));
+    if (sort === "modified") items.sort((a, b) => b.modified - a.modified);
+    let folder = null;
+    for (const v of items) {
+      if (sort === "name" && v.folder !== folder) {
+        folder = v.folder;
+        list.append(el("p", { className: "section-title", textContent: folder || "All videos" }));
+      }
+      list.append(this.item(v));
+    }
+    if (!items.length) list.append(el("p", { className: "muted", textContent: "No matches." }));
+  },
+
+  item(v, showFolder = false) {
+    const pr = v.progress;
+    const label = showFolder && v.folder ? `${v.name} · ${v.folder}` : v.name;
+    const b = el("button", { className: "score-item", title: v.path },
+      el("span", { className: "badge", textContent: v.ext.slice(1) }),
+      el("span", { className: "name", textContent: label }));
+    if (pr?.finished) b.append(el("span", { className: "done", textContent: "✓" }));
+    else if (pr?.time && pr?.duration) {
+      const bar = el("span", { className: "bar", title: `Stopped at ${fmtTime(pr.time)} of ${fmtTime(pr.duration)}` }, el("i"));
+      bar.firstChild.style.width = Math.min(100, pr.time / pr.duration * 100) + "%";
+      b.append(bar);
+    }
+    b.append(el("span", { className: "when", textContent: timeAgo(pr?.lastPlayed) }));
+    if (this.current?.path === v.path) b.classList.add("selected");
+    b.addEventListener("click", () => this.select(v, false));
+    return b;
+  },
+
+  select(v, autoplay) {
+    if (this.current && this.current.path !== v.path) this.save(true);
+    this.current = v;
+    this.restored = false;
+    this.started = false;
+    this.touched = false;   // played, or moved by you: only then is the position saved
+    this.loop = { a: null, b: null };
+    this.updateLoopInfo();
+    $("#v-empty").hidden = true;
+    $("#v-detail").hidden = false;
+    $("#v-title").textContent = v.name;
+    $("#v-unplayable").hidden = true;
+    $(".video-wrap").hidden = false;
+    $("#v-detail .controls").hidden = false;
+    $(".video-wrap").classList.toggle("audio", v.audio);
+    const pr = v.progress;
+    const resumeAt = pr && !pr.finished && pr.time > 3 ? Math.max(0, pr.time - 2) : 0;
+    $("#v-resume").textContent = resumeAt
+      ? `Picking up where you stopped: ${fmtTime(pr.time)}${pr.duration ? " of " + fmtTime(pr.duration) : ""}`
+      : pr?.finished ? "You finished this one last time — starting from the beginning." : "Starting from the beginning.";
+    this.render();
+    if (!v.playable) return this.showUnplayable("Your browser can't play ." + v.ext.slice(1) + " files.");
+    this.pendingAutoplay = autoplay;
+    this.resumeAt = resumeAt;
+    this.video.src = "/api/video-file?path=" + encodeURIComponent(v.path);
+    this.applySpeed();
+  },
+
+  showUnplayable(msg) {
+    $("#v-unplayable-msg").textContent = msg + " You can open it in your usual video player instead " +
+      "(the app can't remember the position there).";
+    $("#v-unplayable").hidden = false;
+    $(".video-wrap").hidden = true;
+    $("#v-detail .controls").hidden = true;
+    this.video.removeAttribute("src");
+    this.video.load();
+  },
+
+  onLoaded() {
+    if (this.resumeAt) { this.skipSeek = true; this.video.currentTime = this.resumeAt; }
+    this.restored = true;
+    if (this.pendingAutoplay) this.video.play().catch(() => {});
+  },
+
+  // Save the position of the current video (throttled unless forced).
+  save(force = false, beacon = false) {
+    const v = this.current;
+    if (!v || !this.restored || !v.playable || !this.touched) return;
+    const t = this.video.currentTime || 0;
+    const d = this.video.duration || 0;
+    const finished = this.video.ended || (d > 0 && t >= d - 1);
+    if (!force && Date.now() - this.lastSaved < 5000) return;
+    const body = { path: v.path, time: finished ? 0 : t, duration: d, finished, started: this.countPending };
+    this.countPending = false;
+    this.lastSaved = Date.now();
+    v.progress = { ...(v.progress || {}), time: body.time, duration: d, finished, lastPlayed: Date.now() / 1000 };
+    this.lastVideo = v.path;
+    if (beacon) {
+      navigator.sendBeacon("/api/video-progress", new Blob([JSON.stringify(body)], { type: "application/json" }));
+    } else {
+      api.post("/api/video-progress", body).catch(() => {});
+    }
+    $("#v-saved").textContent = "Position saved " +
+      new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  },
+
+  pause() {
+    if (!this.video.paused) this.video.pause();
+    this.save(true, document.visibilityState === "hidden");
+  },
+
+  step(delta) {
+    const list = this.ordered().filter((v) => v.playable);
+    const i = list.findIndex((v) => v.path === this.current?.path);
+    const next = list[i + delta];
+    if (next) this.select(next, true);
+  },
+
+  applySpeed(rate) {
+    if (rate) localStorage.setItem("cello-video-speed", rate);
+    const r = Number(localStorage.getItem("cello-video-speed") || 1);
+    this.video.playbackRate = r;
+    this.video.preservesPitch = true;
+    this.video.mozPreservesPitch = true;
+    this.video.webkitPreservesPitch = true;
+    $("#v-speeds").replaceChildren(...SPEEDS.map((s) => {
+      const b = el("button", { className: "btn" + (s === r ? " active" : ""), textContent: s + "×" });
+      b.addEventListener("click", () => this.applySpeed(s));
+      return b;
+    }));
+  },
+
+  updateLoopInfo() {
+    const { a, b } = this.loop;
+    $("#v-loop-info").textContent = a == null && b == null ? "off"
+      : `${a != null ? fmtTime(a) : "?"} → ${b != null ? fmtTime(b) : "?"}` + (a != null && b != null ? " (looping)" : "");
+    $("#v-loop-a").classList.toggle("active", a != null);
+    $("#v-loop-b").classList.toggle("active", b != null);
+  },
+};
+
+vids.video.addEventListener("loadedmetadata", () => vids.onLoaded());
+vids.video.addEventListener("play", () => {
+  $("#v-play").textContent = "⏸ Pause";
+  vids.touched = true;
+  if (!vids.started) { vids.started = true; vids.countPending = true; }
+});
+vids.video.addEventListener("pause", () => { $("#v-play").textContent = "▶ Play"; vids.save(true); vids.render(); });
+vids.video.addEventListener("seeked", () => {
+  if (vids.skipSeek) { vids.skipSeek = false; return; }   // our own jump to the saved spot
+  if (vids.restored) { vids.touched = true; vids.save(true); }
+});
+vids.video.addEventListener("timeupdate", () => {
+  const { a, b } = vids.loop;
+  if (a != null && b != null && vids.video.currentTime >= b) vids.video.currentTime = a;
+  vids.save();
+});
+vids.video.addEventListener("ended", () => {
+  vids.save(true);
+  if ($("#v-autonext").checked) vids.step(1);
+  vids.render();
+});
+vids.video.addEventListener("error", () => {
+  if (!vids.current || !vids.current.playable || !vids.video.getAttribute("src")) return;
+  vids.showUnplayable("Your browser couldn't play this file (it may use a video format the browser doesn't support).");
+});
+$("#v-play").addEventListener("click", () => { vids.video.paused ? vids.video.play() : vids.video.pause(); });
+$("#v-back").addEventListener("click", () => { vids.video.currentTime = Math.max(0, vids.video.currentTime - 5); });
+$("#v-fwd").addEventListener("click", () => { vids.video.currentTime += 5; });
+$("#v-prev").addEventListener("click", () => vids.step(-1));
+$("#v-next").addEventListener("click", () => vids.step(1));
+$("#v-loop-a").addEventListener("click", () => {
+  vids.loop.a = vids.video.currentTime;
+  if (vids.loop.b != null && vids.loop.b <= vids.loop.a) vids.loop.b = null;
+  vids.updateLoopInfo();
+});
+$("#v-loop-b").addEventListener("click", () => {
+  const t = vids.video.currentTime;
+  if (vids.loop.a == null || t <= vids.loop.a) return;
+  vids.loop.b = t;
+  vids.video.currentTime = vids.loop.a;
+  vids.updateLoopInfo();
+});
+$("#v-loop-clear").addEventListener("click", () => { vids.loop = { a: null, b: null }; vids.updateLoopInfo(); });
+$("#v-open-ext").addEventListener("click", async () => {
+  try { await api.post("/api/open-video", { path: vids.current.path }); }
+  catch (e) { $("#v-unplayable-msg").textContent = e.message; }
+});
+$("#v-autonext").checked = localStorage.getItem("cello-autonext") === "1";
+$("#v-autonext").addEventListener("change", () => localStorage.setItem("cello-autonext", $("#v-autonext").checked ? "1" : ""));
+$("#v-search").addEventListener("input", () => vids.render());
+$("#v-sort").addEventListener("change", () => vids.render());
+$("#v-change-dir").addEventListener("click", () => {
+  $("#v-dir-form").hidden = false;
+  $("#v-dir-input").value = vids.dir || "";
+  $("#v-dir-input").focus();
+});
+$("#v-dir-cancel").addEventListener("click", () => { $("#v-dir-form").hidden = true; });
+$("#v-dir-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    await api.post("/api/videos-dir", { dir: $("#v-dir-input").value });
+    $("#v-dir-form").hidden = true;
+    vids.current = null;
+    $("#v-detail").hidden = true;
+    $("#v-empty").hidden = false;
+    await vids.load();
+  } catch (e) {
+    alert(e.message);
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || $("#tab-videos").hidden || !vids.current) return;
+  if (e.target.closest("input, select, textarea, button, video")) return;
+  e.preventDefault();
+  vids.video.paused ? vids.video.play() : vids.video.pause();
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden) vids.save(true, true); });
+window.addEventListener("pagehide", () => vids.save(true, true));
+vids.applySpeed();
 
 /* ------------------------------------------------------------ start --- */
 (async function init() {

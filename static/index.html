@@ -11,6 +11,7 @@
     <h1>Cello Practice</h1>
     <nav class="tabs" role="tablist">
       <button class="tab" role="tab" data-tab="scores" aria-selected="true">Scores</button>
+      <button class="tab" role="tab" data-tab="videos" aria-selected="false">Videos</button>
       <button class="tab" role="tab" data-tab="youtube" aria-selected="false">YouTube</button>
     </nav>
   </header>
@@ -91,6 +92,74 @@
           <div id="pa-pages" class="pages"></div>
           <audio id="pa-audio" preload="auto"></audio>
         </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================ VIDEOS ============================= -->
+  <main id="tab-videos" class="panel" hidden>
+    <section class="scores-side">
+      <div class="folder-bar">
+        <div class="folder-label">
+          <span class="muted">Videos folder</span>
+          <code id="videos-dir">–</code>
+        </div>
+        <button id="v-change-dir" class="btn small">Change</button>
+      </div>
+      <form id="v-dir-form" class="dir-form" hidden>
+        <input id="v-dir-input" type="text" placeholder="/home/you/Videos/Cello Backtrack" autocomplete="off">
+        <button class="btn small primary" type="submit">Save</button>
+        <button class="btn small" type="button" id="v-dir-cancel">Cancel</button>
+      </form>
+      <div class="filter-row">
+        <input id="v-search" type="search" placeholder="Search videos…" autocomplete="off">
+        <select id="v-sort" aria-label="Sort videos">
+          <option value="name">A–Z</option>
+          <option value="recent">Recently practised</option>
+          <option value="modified">Recently added</option>
+        </select>
+      </div>
+      <div id="v-recent"></div>
+      <div id="v-list" class="score-list"></div>
+    </section>
+
+    <section class="yt-main">
+      <div id="v-empty" class="empty">
+        <p class="big">Pick a video or backing track</p>
+        <p class="muted">Where you stop in each video is saved, so next time it carries on from there.</p>
+      </div>
+      <div id="v-detail" hidden>
+        <div class="yt-head">
+          <h2 id="v-title"></h2>
+          <p id="v-resume" class="resume"></p>
+        </div>
+        <div class="video-wrap"><video id="v-player" controls playsinline preload="metadata"></video></div>
+        <div id="v-unplayable" class="unplayable" hidden>
+          <p id="v-unplayable-msg"></p>
+          <button id="v-open-ext" class="btn primary">Open in my video player</button>
+        </div>
+        <div class="controls">
+          <div class="group">
+            <button id="v-prev" class="btn" title="Previous video in the folder">⏮ Prev</button>
+            <button id="v-back" class="btn" title="Back 5 seconds">−5s</button>
+            <button id="v-play" class="btn primary">▶ Play</button>
+            <button id="v-fwd" class="btn" title="Forward 5 seconds">+5s</button>
+            <button id="v-next" class="btn" title="Next video in the folder">Next ⏭</button>
+          </div>
+          <div class="group">
+            <span class="muted">Speed</span>
+            <div id="v-speeds" class="seg"></div>
+          </div>
+          <div class="group">
+            <span class="muted">Loop</span>
+            <button id="v-loop-a" class="btn small">Set A</button>
+            <button id="v-loop-b" class="btn small">Set B</button>
+            <button id="v-loop-clear" class="btn small">Clear</button>
+            <span id="v-loop-info" class="muted small"></span>
+          </div>
+          <label class="inline"><input type="checkbox" id="v-autonext"> Play the next one when it ends</label>
+        </div>
+        <p id="v-saved" class="muted small"></p>
       </div>
     </section>
   </main>
