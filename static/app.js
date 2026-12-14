@@ -243,19 +243,14 @@ $("#score-play").addEventListener("click", () => {
   $("#score-frame").hidden = true;
   play.open(scores.selected);
 });
-$("#change-dir").addEventListener("click", () => {
-  $("#dir-form").hidden = false;
-  $("#dir-input").value = state.scoresDir || "";
-  $("#dir-input").focus();
-});
-$("#dir-cancel").addEventListener("click", () => { $("#dir-form").hidden = true; });
-$("#dir-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
+$("#change-dir").addEventListener("click", async () => {
+  const dir = await chooseFolder({ title: `Choose the folder with your ${activeInstrument().name} scores`,
+    current: state.scoresDir, button: $("#change-dir"), hint: $("#pick-hint") });
+  if (!dir) return;
   try {
-    const r = await api.post("/api/scores-dir", { dir: $("#dir-input").value });
+    const r = await api.post("/api/scores-dir", { dir });
     state.scoresDir = r.scoresDir;
     state.scoresDirValid = true;
-    $("#dir-form").hidden = true;
     await scores.load();
   } catch (e) {
     alert(e.message);
@@ -1491,17 +1486,12 @@ $("#v-autonext").checked = localStorage.getItem("cello-autonext") === "1";
 $("#v-autonext").addEventListener("change", () => localStorage.setItem("cello-autonext", $("#v-autonext").checked ? "1" : ""));
 $("#v-search").addEventListener("input", () => vids.render());
 $("#v-sort").addEventListener("change", () => vids.render());
-$("#v-change-dir").addEventListener("click", () => {
-  $("#v-dir-form").hidden = false;
-  $("#v-dir-input").value = vids.dir || "";
-  $("#v-dir-input").focus();
-});
-$("#v-dir-cancel").addEventListener("click", () => { $("#v-dir-form").hidden = true; });
-$("#v-dir-form").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
+$("#v-change-dir").addEventListener("click", async () => {
+  const dir = await chooseFolder({ title: `Choose the folder with your ${activeInstrument().name} videos`,
+    current: vids.dir, button: $("#v-change-dir"), hint: $("#v-pick-hint") });
+  if (!dir) return;
   try {
-    await api.post("/api/videos-dir", { dir: $("#v-dir-input").value });
-    $("#v-dir-form").hidden = true;
+    await api.post("/api/videos-dir", { dir });
     vids.current = null;
     $("#v-detail").hidden = true;
     $("#v-empty").hidden = false;
@@ -1814,6 +1804,87 @@ $("#pr-add").addEventListener("submit", async (ev) => {
     $("#pr-add-msg").className = "status err";
   }
 });
+
+
+/* ====================================================== FOLDER PICKER === */
+// Asks the server to show the computer's own "choose a folder" window (the
+// browser itself can't tell a web page where a folder is on disk). If there is
+// no such window, falls back to a folder browser inside the page.
+async function chooseFolder({ title, current, button, hint }) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "Choosing…";
+  hint.hidden = false;
+  hint.textContent = "A folder window has opened. If you can't see it, it may be behind this browser window.";
+  try {
+    const r = await api.post("/api/pick-folder", { title, start: current || "" });
+    if (r.path) return r.path;
+    if (r.cancelled) return null;
+    return await folderDialog.open(title, current);   // unavailable: use the in-app browser
+  } catch (e) {
+    return await folderDialog.open(title, current);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+    hint.hidden = true;
+  }
+}
+
+const folderDialog = {
+  dlg: $("#folder-dialog"),
+  path: "",
+  data: null,
+
+  open(title, start) {
+    $("#fd-title").textContent = title;
+    this.go(start || "");
+    this.dlg.showModal();
+    return new Promise((resolve) => {
+      this.resolve = resolve;
+      this.dlg.addEventListener("close", () => {
+        const v = this.dlg.returnValue === "choose" ? this.path : null;
+        this.dlg.returnValue = "";
+        resolve(v);
+      }, { once: true });
+    });
+  },
+
+  async go(path) {
+    $("#fd-error").hidden = true;
+    try {
+      const d = await api.get("/api/browse?path=" + encodeURIComponent(path));
+      this.data = d;
+      this.path = d.path;
+      $("#fd-input").value = d.path;
+      $("#fd-up").disabled = !d.parent;
+      $("#fd-roots").replaceChildren(...d.roots.map((r) => {
+        const b = el("button", { type: "button", className: "btn small", textContent: r });
+        b.addEventListener("click", () => this.go(r));
+        return b;
+      }));
+      const list = $("#fd-list");
+      list.replaceChildren(...(d.dirs.length ? d.dirs.map((name) => {
+        const li = el("li", { textContent: name, tabIndex: 0 });
+        const sep = d.path.endsWith("/") || d.path.endsWith("\\") ? "" : (d.path.includes("\\") && !d.path.includes("/") ? "\\" : "/");
+        const into = () => this.go(d.path + sep + name);
+        li.addEventListener("click", into);
+        li.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); into(); } });
+        return li;
+      }) : [el("li", { className: "empty", textContent: "No folders inside this one." })]));
+      list.scrollTop = 0;
+    } catch (e) {
+      $("#fd-error").textContent = e.message;
+      $("#fd-error").hidden = false;
+    }
+  },
+};
+$("#fd-up").addEventListener("click", () => folderDialog.data?.parent && folderDialog.go(folderDialog.data.parent));
+$("#fd-home").addEventListener("click", () => folderDialog.go(folderDialog.data?.home || ""));
+$("#fd-go").addEventListener("click", () => folderDialog.go($("#fd-input").value.trim()));
+$("#fd-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); folderDialog.go($("#fd-input").value.trim()); }
+});
+$("#fd-choose").addEventListener("click", () => folderDialog.dlg.close("choose"));
 
 /* ------------------------------------------------------------ start --- */
 (async function init() {

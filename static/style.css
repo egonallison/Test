@@ -277,3 +277,24 @@ input[type=text], input[type=search], select {
 .cols { grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); }
 .cols .card { overflow-x: auto; }
 .cols { grid-template-columns: 1fr; }
+
+/* folder choosing */
+.pick-hint { margin: 0; }
+.folder-dialog { border: 1px solid var(--line); border-radius: 12px; padding: 0; width: min(640px, 94vw);
+  background: var(--surface); color: var(--ink); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.folder-dialog::backdrop { background: rgba(0,0,0,.35); }
+.fd-inner { display: flex; flex-direction: column; gap: 0.6rem; padding: 1rem 1.1rem; }
+.fd-inner h3 { margin: 0; }
+.fd-path { display: flex; gap: 0.4rem; align-items: center; }
+.fd-path input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 0.85rem; }
+.fd-roots { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+.fd-roots:empty { display: none; }
+.fd-list { list-style: none; margin: 0; padding: 0.25rem; height: 320px; overflow-y: auto;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.fd-list li { padding: 0.4rem 0.6rem; border-radius: 6px; cursor: pointer; display: flex; gap: 0.5rem; align-items: center; }
+.fd-list li:hover, .fd-list li:focus { background: var(--accent-soft); outline: none; }
+.fd-list li::before { content: "📁"; }
+.fd-list li.empty { cursor: default; color: var(--muted); }
+.fd-list li.empty::before { content: ""; }
+.fd-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.fd-actions .spacer { flex: 1; }

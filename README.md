@@ -79,6 +79,11 @@ are included, and they show up as groups (for example "Suzuki Book 2").
 Choose another videos folder with `--videos /path/to/folder`, or with **Change** on the
 Videos tab.
 
+**Change…** opens your computer's own folder window (on Linux this needs `zenity`
+on GNOME or `kdialog` on KDE; on Mac and Windows nothing extra is needed). The window
+can open behind the browser. If no folder window is available, the app shows its own
+folder browser instead.
+
 Options: `--port 9000` and `--no-browser`.
 
 ## Supported score files

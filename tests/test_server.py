@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -55,6 +56,23 @@ class ServerTest(unittest.TestCase):
                 return resp.status, resp.read()
         except urllib.error.HTTPError as e:
             return e.code, e.read()
+
+    def test_browse_lists_visible_subfolders(self):
+        status, body = self.req("/api/browse?path=" + urllib.parse.quote(str(self.videos)))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["dirs"], ["Suzuki"])
+        self.assertEqual(data["parent"], str(self.videos.parent))
+
+    def test_pick_folder_falls_back_without_a_display(self):
+        env = {k: os.environ.pop(k) for k in ("DISPLAY", "WAYLAND_DISPLAY") if k in os.environ}
+        try:
+            if sys.platform.startswith("linux"):
+                status, body = self.req("/api/pick-folder", {"title": "x"})
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body), {"unavailable": True})
+        finally:
+            os.environ.update(env)
 
     def test_lists_only_score_files(self):
         status, body = self.req("/api/scores")

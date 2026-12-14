@@ -34,13 +34,9 @@
           <span class="muted">Scores folder</span>
           <code id="scores-dir">–</code>
         </div>
-        <button id="change-dir" class="btn small">Change</button>
+        <button id="change-dir" class="btn small" title="Choose the folder with your scores">Change…</button>
       </div>
-      <form id="dir-form" class="dir-form" hidden>
-        <input id="dir-input" type="text" placeholder="/Users/you/Documents/MuseScore4/Scores" autocomplete="off">
-        <button class="btn small primary" type="submit">Save</button>
-        <button class="btn small" type="button" id="dir-cancel">Cancel</button>
-      </form>
+      <p id="pick-hint" class="muted small pick-hint" hidden></p>
 
       <div class="filter-row">
         <input id="score-search" type="search" placeholder="Search scores…" autocomplete="off">
@@ -114,13 +110,9 @@
           <span class="muted">Videos folder</span>
           <code id="videos-dir">–</code>
         </div>
-        <button id="v-change-dir" class="btn small">Change</button>
+        <button id="v-change-dir" class="btn small" title="Choose the folder with your videos">Change…</button>
       </div>
-      <form id="v-dir-form" class="dir-form" hidden>
-        <input id="v-dir-input" type="text" placeholder="/home/you/Videos/Cello Backtrack" autocomplete="off">
-        <button class="btn small primary" type="submit">Save</button>
-        <button class="btn small" type="button" id="v-dir-cancel">Cancel</button>
-      </form>
+      <p id="v-pick-hint" class="muted small pick-hint" hidden></p>
       <div class="v-playlists">
         <div class="section-head">
           <p class="section-title">My playlists</p>
@@ -301,6 +293,27 @@
       </div>
     </section>
   </main>
+
+  <!-- In-app folder browser: used when the computer's own folder window isn't available -->
+  <dialog id="folder-dialog" class="folder-dialog">
+    <form method="dialog" class="fd-inner">
+      <h3 id="fd-title">Choose a folder</h3>
+      <div class="fd-path">
+        <button type="button" id="fd-up" class="btn small" title="Up one folder">↑ Up</button>
+        <button type="button" id="fd-home" class="btn small" title="Your home folder">⌂ Home</button>
+        <input id="fd-input" type="text" spellcheck="false" autocomplete="off" aria-label="Folder path">
+        <button type="button" id="fd-go" class="btn small">Go</button>
+      </div>
+      <div id="fd-roots" class="fd-roots"></div>
+      <ul id="fd-list" class="fd-list"></ul>
+      <p id="fd-error" class="error" hidden></p>
+      <div class="fd-actions">
+        <span class="spacer"></span>
+        <button value="cancel" class="btn">Cancel</button>
+        <button type="button" id="fd-choose" class="btn primary">Choose this folder</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/static/app.js"></script>
 </body>

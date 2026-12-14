@@ -851,6 +851,81 @@ def play_audio(path: Path, mute: set[int]) -> Path:
     return out
 
 
+# ------------------------------------------------------- folder picking ----
+
+def pick_folder(title: str, start: str = "") -> str | None:
+    """Show the computer's own "choose a folder" window and return the chosen
+    folder (None if cancelled). Raises FileNotFoundError when there's no such
+    window available; the page then offers its own folder browser instead."""
+    title = re.sub(r"[\"'`$\\]", "", title)   # it goes inside AppleScript/PowerShell strings
+    start_dir = Path(start).expanduser() if start else Path.home()
+    if not start_dir.is_dir():
+        start_dir = Path.home()
+    system = platform.system()
+    attempts: list[list[str]] = []
+    if system == "Darwin":
+        script = (f'POSIX path of (choose folder with prompt "{title}" '
+                  f'default location (POSIX file "{start_dir}"))')
+        attempts.append(["osascript", "-e", script])
+    elif system == "Windows":
+        ps = ("Add-Type -AssemblyName System.Windows.Forms;"
+              "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
+              "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+              f"$d.Description = '{title}'; $d.SelectedPath = '{start_dir}'; $d.ShowNewFolderButton = $false;"
+              "if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }")
+        attempts.append(["powershell", "-NoProfile", "-STA", "-Command", ps])
+    else:
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            if shutil.which("zenity"):
+                attempts.append(["zenity", "--file-selection", "--directory", f"--title={title}",
+                                 f"--filename={start_dir}/"])
+            if shutil.which("kdialog"):
+                attempts.append(["kdialog", "--getexistingdirectory", str(start_dir), "--title", title])
+            if shutil.which("yad"):
+                attempts.append(["yad", "--file", "--directory", f"--title={title}", f"--filename={start_dir}/"])
+    if system != "Linux" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        # Last resort: Python's own Tk dialog, in a separate process (Tk dislikes threads).
+        tk = ("import sys, tkinter as tk; from tkinter import filedialog;"
+              "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True);"
+              "print(filedialog.askdirectory(initialdir=sys.argv[1], title=sys.argv[2], mustexist=True) or '')")
+        attempts.append([sys.executable, "-c", tk, str(start_dir), title])
+    for cmd in attempts:
+        is_tk = cmd[0] == sys.executable
+        if not is_tk and not shutil.which(cmd[0]):
+            continue
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = r.stdout.strip().splitlines()
+        chosen = lines[-1].strip() if lines else ""
+        if r.returncode == 0:
+            # A folder was chosen, or (no output) the window was closed with Cancel.
+            return (chosen.rstrip("/\\") or chosen) if chosen else None
+        if r.returncode == 1 and not is_tk:
+            return None   # zenity/kdialog/osascript use exit code 1 for Cancel
+        # Anything else means this method didn't work (e.g. no tkinter): try the next one.
+    raise FileNotFoundError("No folder window is available on this computer")
+
+
+def browse_folder(path: str) -> dict:
+    """For the page's own folder browser: the subfolders of `path`."""
+    p = Path(path).expanduser() if path else Path.home()
+    if not p.is_dir():
+        raise FileNotFoundError(f"Folder not found: {path}")
+    p = p.resolve()
+    try:
+        dirs = sorted((d.name for d in p.iterdir()
+                       if d.is_dir() and not d.name.startswith(".")), key=str.lower)
+    except PermissionError:
+        dirs = []
+    roots = []
+    if platform.system() == "Windows":
+        roots = [f"{c}:\\" for c in "CDEFGHIJ" if Path(f"{c}:\\").exists()]
+    return {"path": str(p), "parent": str(p.parent) if p.parent != p else None,
+            "dirs": dirs, "home": str(Path.home()), "roots": roots}
+
+
 # -------------------------------------------------------------- youtube ----
 
 def youtube_playlist(list_id: str) -> dict:
@@ -1037,6 +1112,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(state)
             if url.path == "/api/practice":
                 return self._json(practice_summary())
+            if url.path == "/api/browse":
+                return self._json(browse_folder(q.get("path", [""])[0]))
             if url.path == "/api/scores":
                 return self._json({"scores": list_scores()})
             if url.path == "/api/score-file":
@@ -1116,6 +1193,13 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/practice":
                 total = log_practice(float(body.get("seconds") or 0), str(body.get("date", "")))
                 return self._json({"ok": True, "total": total})
+            if url.path == "/api/pick-folder":
+                try:
+                    chosen = pick_folder(str(body.get("title") or "Choose a folder")[:80],
+                                         str(body.get("start") or ""))
+                except FileNotFoundError:
+                    return self._json({"unavailable": True})
+                return self._json({"path": chosen} if chosen else {"cancelled": True})
             if url.path == "/api/videos-dir":
                 d = str(body.get("dir", "")).strip()
                 p = Path(d).expanduser()
