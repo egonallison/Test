@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cello Practice</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Cello Practice</h1>
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" data-tab="scores" aria-selected="true">Scores</button>
+      <button class="tab" role="tab" data-tab="youtube" aria-selected="false">YouTube</button>
+    </nav>
+  </header>
+
+  <!-- ============================ SCORES ============================ -->
+  <main id="tab-scores" class="panel">
+    <section class="scores-side">
+      <div class="folder-bar">
+        <div class="folder-label">
+          <span class="muted">Scores folder</span>
+          <code id="scores-dir">–</code>
+        </div>
+        <button id="change-dir" class="btn small">Change</button>
+      </div>
+      <form id="dir-form" class="dir-form" hidden>
+        <input id="dir-input" type="text" placeholder="/Users/you/Documents/MuseScore4/Scores" autocomplete="off">
+        <button class="btn small primary" type="submit">Save</button>
+        <button class="btn small" type="button" id="dir-cancel">Cancel</button>
+      </form>
+
+      <div class="filter-row">
+        <input id="score-search" type="search" placeholder="Search scores…" autocomplete="off">
+        <select id="score-sort" aria-label="Sort scores">
+          <option value="name">A–Z</option>
+          <option value="recent">Recently practised</option>
+          <option value="modified">Recently changed</option>
+        </select>
+      </div>
+
+      <div id="recent-scores"></div>
+      <div id="score-list" class="score-list"></div>
+    </section>
+
+    <section class="score-view">
+      <div id="score-empty" class="empty">
+        <p class="big">Pick a score to practise</p>
+        <p class="muted">Open it in MuseScore to play along, or preview it here.</p>
+        <p id="musescore-note" class="muted small"></p>
+      </div>
+      <div id="score-detail" hidden>
+        <div class="score-head">
+          <div>
+            <h2 id="score-title"></h2>
+            <p id="score-meta" class="muted"></p>
+          </div>
+          <div class="actions">
+            <button id="score-open" class="btn primary">Open in MuseScore</button>
+            <button id="score-preview" class="btn">Preview here</button>
+          </div>
+        </div>
+        <p id="score-status" class="status"></p>
+        <iframe id="score-frame" title="Score preview" hidden></iframe>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================ YOUTUBE ============================ -->
+  <main id="tab-youtube" class="panel" hidden>
+    <section class="yt-side">
+      <h2>Playlists</h2>
+      <ul id="playlist-list" class="playlist-list"></ul>
+      <form id="add-playlist" class="add-playlist">
+        <label>Add a playlist
+          <input id="pl-url" type="text" placeholder="Paste YouTube playlist link" required autocomplete="off">
+        </label>
+        <input id="pl-name" type="text" placeholder="Name (e.g. Suzuki Book 2)" autocomplete="off">
+        <button class="btn primary" type="submit">Add playlist</button>
+        <p id="pl-error" class="error" hidden></p>
+      </form>
+    </section>
+
+    <section class="yt-main">
+      <div id="yt-empty" class="empty">
+        <p class="big">Add a YouTube playlist to get started</p>
+        <p class="muted">Your place in each playlist (video and time) is saved automatically,
+          so next time you pick up exactly where you stopped.</p>
+      </div>
+      <div id="yt-detail" hidden>
+        <div class="yt-head">
+          <h2 id="yt-title"></h2>
+          <p id="yt-resume" class="resume"></p>
+        </div>
+        <div class="player-wrap"><div id="player"></div></div>
+        <div class="controls">
+          <div class="group">
+            <button id="yt-prev" class="btn" title="Previous video">⏮ Prev</button>
+            <button id="yt-back" class="btn" title="Back 5 seconds">−5s</button>
+            <button id="yt-play" class="btn primary">▶ Play</button>
+            <button id="yt-fwd" class="btn" title="Forward 5 seconds">+5s</button>
+            <button id="yt-next" class="btn" title="Next video">Next ⏭</button>
+          </div>
+          <div class="group">
+            <span class="muted">Speed</span>
+            <div id="speeds" class="seg"></div>
+          </div>
+          <div class="group">
+            <span class="muted">Loop</span>
+            <button id="loop-a" class="btn small">Set A</button>
+            <button id="loop-b" class="btn small">Set B</button>
+            <button id="loop-clear" class="btn small">Clear</button>
+            <span id="loop-info" class="muted small"></span>
+          </div>
+        </div>
+        <p id="yt-saved" class="muted small"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

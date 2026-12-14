@@ -1,0 +1,56 @@
+# Cello Practice
+
+A small app for practising cello from two sources:
+
+- **MuseScore files** in a folder on your computer: browse, search, open them in
+  MuseScore with one click, or preview them inside the app. It remembers which
+  pieces you practised and when.
+- **YouTube playlists**: add any playlist link. The app saves **which video you were
+  on and where in that video**, every few seconds and whenever you pause, switch
+  playlists or close the page. Next time it picks up from that spot. If videos were
+  added to or removed from the playlist since then, it finds your video by its ID.
+  There are also practice controls: speed (0.5× to 1.25×), ±5 s, and an **A–B loop**
+  for drilling a passage.
+
+## Requirements
+
+- Python 3.9 or newer (already installed on macOS and most Linux systems).
+  Nothing else to install.
+- [MuseScore](https://musescore.org) (optional, but recommended). It's needed to open
+  `.mscz` files and to preview them inside the app. If it's installed somewhere unusual, set
+  `MUSESCORE_PATH` to its executable.
+
+## Run it
+
+```bash
+python3 cello_practice.py --scores ~/Documents/MuseScore4/Scores
+```
+
+Your browser opens at <http://localhost:8765>. The scores folder is remembered,
+so after the first time you can start it with just:
+
+```bash
+python3 cello_practice.py
+```
+
+You can also change the folder in the app with the **Change** button. Subfolders
+are included, and they show up as groups (for example "Suzuki Book 2").
+
+Options: `--port 9000` and `--no-browser`.
+
+## Supported score files
+
+`.mscz`, `.mscx`, `.musicxml`, `.mxl`, `.xml`, `.pdf`. PDFs preview directly in the app.
+The other formats are converted to PDF for preview by MuseScore, and the result is cached.
+
+## Where your progress is saved
+
+`~/.cello-practice/state.json` (playlist positions, scores folder, practice history).
+Set `CELLO_PRACTICE_HOME` to keep it somewhere else, for example a synced folder
+so that two computers share it.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
