@@ -243,6 +243,33 @@ class InstrumentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.cp.delete_instrument(cello)              # can't delete the last one
 
+    def test_late_save_after_switching_stays_with_its_instrument(self):
+        cello = self.cp.load_state()["activeInstrument"]
+        self.cp.update_state({"playlists": [{"id": "c", "listId": "PLcello"}]})
+        sax = self.cp.add_instrument("Saxophone")["id"]      # now active
+        server = self.cp.make_server(0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def post(path, body):
+                r = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}{path}",
+                                           data=json.dumps(body).encode(),
+                                           headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(r).read()
+            # What the old Cello page sends as it closes, after the switch:
+            post("/api/state", {"playlists": [{"id": "c", "listId": "PLcello"}], "activePlaylist": "c",
+                                "instrument": cello})
+            post("/api/practice", {"seconds": 120, "date": "2026-12-14", "instrument": cello})
+        finally:
+            server.shutdown()
+        st = self.cp.load_state()
+        self.assertEqual(st["activeInstrument"], sax)
+        self.assertEqual(st["playlists"], [])
+        self.assertEqual(st["practiceLog"], {})
+        self.cp.switch_instrument(cello)
+        st = self.cp.load_state()
+        self.assertEqual(st["activePlaylist"], "c")
+        self.assertEqual(st["practiceLog"], {"2026-12-14": 120})
+
     def test_practice_log(self):
         self.cp.log_practice(600, "2026-12-14")
         self.cp.log_practice(90, "2026-12-14")

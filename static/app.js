@@ -19,13 +19,23 @@ const api = {
     const r = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(withInstrument(body)),
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
     return data;
   },
 };
+
+// Every save names the instrument it belongs to, so saves sent while switching
+// instruments can't end up on the newly chosen one.
+function withInstrument(body) {
+  return body && typeof body === "object" && state.activeInstrument
+    ? { ...body, instrument: state.activeInstrument } : body;
+}
+function beacon(url, body) {
+  navigator.sendBeacon(url, new Blob([JSON.stringify(withInstrument(body))], { type: "application/json" }));
+}
 
 let state = { playlists: [], activePlaylist: null, scoreHistory: {} };
 
@@ -561,9 +571,7 @@ const yt = {
   beacon() {
     if (!this.ready || !this.current) return;
     try { this.capture(false); } catch { /* ignore */ }
-    navigator.sendBeacon("/api/state", new Blob(
-      [JSON.stringify({ playlists: state.playlists, activePlaylist: state.activePlaylist })],
-      { type: "application/json" }));
+    beacon("/api/state", { playlists: state.playlists, activePlaylist: state.activePlaylist });
   },
 
   tick() {
@@ -1132,7 +1140,7 @@ const vids = {
     v.progress = { ...(v.progress || {}), time: body.time, duration: d, finished, lastPlayed: Date.now() / 1000 };
     this.lastVideo = v.path;
     if (beacon) {
-      navigator.sendBeacon("/api/video-progress", new Blob([JSON.stringify(body)], { type: "application/json" }));
+      beacon("/api/video-progress", body);
     } else {
       api.post("/api/video-progress", body).catch(() => {});
     }
@@ -1651,7 +1659,7 @@ const practice = {
     this.lastFlush = Date.now();
     const body = { seconds, date: this.day };
     if (beacon) {
-      navigator.sendBeacon("/api/practice", new Blob([JSON.stringify(body)], { type: "application/json" }));
+      beacon("/api/practice", body);
       return;
     }
     try { await api.post("/api/practice", body); }

@@ -74,6 +74,15 @@ DEFAULT_STATE = {**GLOBAL_DEFAULTS, **INSTRUMENT_DEFAULTS}
 FIRST_INSTRUMENT = "Cello"
 
 _state_lock = threading.RLock()
+# The instrument a request was made for. The page names it in every save, so a
+# save sent while switching instruments (or from another open tab) still lands
+# on the instrument it belongs to rather than whichever one is now active.
+_target = threading.local()
+
+
+def _inst_id(raw: dict) -> str:
+    want = getattr(_target, "id", None)
+    return want if isinstance(want, str) and want in raw["data"] else raw["activeInstrument"]
 
 
 # ---------------------------------------------------------------- state ----
@@ -145,14 +154,14 @@ def load_state() -> dict:
         for k in GLOBAL_DEFAULTS:
             if k in raw:
                 state[k] = raw[k]
-        for k, v in raw["data"][raw["activeInstrument"]].items():
+        for k, v in raw["data"][_inst_id(raw)].items():
             if k in INSTRUMENT_DEFAULTS:
                 state[k] = v
         return state
 
 
 def _apply(raw: dict, changes: dict) -> None:
-    data = raw["data"][raw["activeInstrument"]]
+    data = raw["data"][_inst_id(raw)]
     for key, value in changes.items():
         if key in ("instruments", "activeInstrument"):
             continue                      # only changed through the instrument functions
@@ -258,7 +267,7 @@ def log_practice(seconds: float, day: str) -> int:
     seconds = max(-24 * 3600, min(24 * 3600, float(seconds)))
     with _state_lock:
         raw = _read_raw()
-        log = raw["data"][raw["activeInstrument"]].setdefault("practiceLog", {})
+        log = raw["data"][_inst_id(raw)].setdefault("practiceLog", {})
         total = max(0, min(24 * 3600, round(log.get(day, 0) + seconds)))
         if total:
             log[day] = total
@@ -1093,6 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # routes
     def do_GET(self):
+        _target.id = None
         url = urlparse(self.path)
         q = parse_qs(url.query)
         try:
@@ -1166,8 +1176,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self._same_origin():
             return self._error("Cross-origin request refused", HTTPStatus.FORBIDDEN)
         url = urlparse(self.path)
+        _target.id = None
         try:
             body = self._body()
+            if isinstance(body, dict) and url.path != "/api/instruments":
+                _target.id = body.pop("instrument", None)
             if url.path == "/api/state":
                 return self._json(update_state(body))
             if url.path == "/api/scores-dir":
