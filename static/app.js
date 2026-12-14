@@ -326,6 +326,10 @@ const yt = {
   async add(url, name) {
     const listId = parsePlaylistId(url);
     if (!listId) throw new Error("That doesn't look like a playlist link (it needs '?list=…').");
+    if (/^(RD|WL$|LL$|LM$)/.test(listId)) {
+      throw new Error("YouTube doesn't allow Mixes, Watch Later or Liked videos to play outside YouTube. " +
+        "Save the videos to a normal playlist (Public or Unlisted) and add that instead.");
+    }
     if (this.playlists.some((p) => p.listId === listId)) throw new Error("That playlist is already added.");
     const p = { id: crypto.randomUUID?.() || String(Date.now()), name: name || "Playlist " + (this.playlists.length + 1),
       listId, index: null, time: 0, videoId: null, videoTitle: null, total: null, updatedAt: null };
@@ -340,7 +344,9 @@ const yt = {
     if (this.current?.id === p.id) {
       this.current = null;
       state.activePlaylist = null;
-      if (this.ready) this.player.stopVideo();
+      if (this.player) { try { this.player.destroy(); } catch { /* ignore */ } }
+      this.player = null;
+      this.ready = false;
     }
     await this.persist();
     this.renderList();
@@ -356,8 +362,8 @@ const yt = {
     this.updateResumeText();
     this.renderList();
     this.showSaved();
-    this.ensurePlayer();
-    if (this.ready) this.cueCurrent();
+    if (this.apiReady) this.cueCurrent();
+    else this.ensurePlayer();
     api.post("/api/state", { activePlaylist: p.id });
   },
 
@@ -369,32 +375,83 @@ const yt = {
         (p.videoTitle ? ` — “${p.videoTitle}”` : "");
   },
 
+  // (Re)create the player for the current playlist, at the saved video and time.
+  // The playlist is given when the player is created: an empty player followed
+  // by cuePlaylist() makes YouTube report error 2 ("invalid parameter").
   cueCurrent() {
     const p = this.current;
-    if (!p) return;
-    const index = p.index ?? 0;
-    const time = Math.max(0, (p.time || 0) - 2); // back up a little for context
+    if (!p || !this.apiReady) return;
+    const index = Math.max(0, p.index ?? 0);
+    const time = Math.max(0, Math.floor((p.time || 0) - 2)); // back up a little for context
     this.pendingSeek = p.index == null ? null : { videoId: p.videoId, index, time };
-    this.player.cuePlaylist({ list: p.listId, listType: "playlist", index, startSeconds: time });
+    this.retried = false;
+    this.build(p.listId, index, time);
+  },
+
+  build(listId, index, start) {
+    if (this.player) { try { this.player.destroy(); } catch { /* already gone */ } }
+    this.player = null;
+    this.ready = false;
+    this.built = { listId, index, start };
+    $(".player-wrap").replaceChildren(el("div", { id: "player" }));
+    this.player = new YT.Player("player", {
+      width: "100%", height: "100%",
+      playerVars: {
+        listType: "playlist", list: listId, index, start,
+        rel: 0, playsinline: 1, origin: location.origin,
+      },
+      events: {
+        onReady: () => {
+          this.ready = true;
+          this.applySpeedButtons();
+          // Some players ignore "index": move to the right video without autoplaying.
+          const at = this.player.getPlaylistIndex?.();
+          if (index > 0 && at != null && at >= 0 && at !== index) {
+            this.player.cuePlaylist({ list: listId, listType: "playlist", index, startSeconds: start });
+          }
+          this.fixIndexByVideoId();
+        },
+        onStateChange: (e) => this.onState(e.data),
+        onPlaybackRateChange: () => this.applySpeedButtons(),
+        onError: (e) => this.onError(e.data),
+      },
+    });
+  },
+
+  onError(code) {
+    const p = this.current;
+    if (!p) return;
+    if (code === 2 && !this.retried && (this.built.index || this.built.start)) {
+      // The saved spot may no longer exist (videos removed): start the playlist from the top.
+      this.retried = true;
+      this.pendingSeek = null;
+      $("#yt-resume").textContent = "Couldn't return to the saved video, so starting this playlist from the beginning.";
+      this.build(p.listId, 0, 0);
+      return;
+    }
+    if (code === 100 || code === 101 || code === 150 || code === 5) {
+      // One video is unavailable (removed, private, or embedding disabled): skip it.
+      $("#yt-resume").textContent = `Video ${this.player.getPlaylistIndex() + 1} can't be played here ` +
+        "(removed, private, or the owner doesn't allow embedding). Skipping to the next one…";
+      this.pendingSeek = null;
+      setTimeout(() => this.player?.nextVideo(), 2500);
+      return;
+    }
+    const msg = el("span", { textContent:
+      `YouTube won't play this playlist here (error ${code}). Check that the playlist is Public or Unlisted ` +
+      "(Private playlists can't be played outside YouTube), and that the link is right. " });
+    const link = el("a", { href: "https://www.youtube.com/playlist?list=" + encodeURIComponent(p.listId),
+      target: "_blank", rel: "noopener", textContent: "Open it on YouTube" });
+    $("#yt-resume").replaceChildren(msg, link);
   },
 
   ensurePlayer() {
-    if (this.player || this.apiLoading || !this.current) return;
+    if (this.apiReady) { if (!this.player) this.cueCurrent(); return; }
+    if (this.apiLoading || !this.current) return;
     this.apiLoading = true;
     window.onYouTubeIframeAPIReady = () => {
-      this.player = new YT.Player("player", {
-        width: "100%", height: "100%",
-        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin },
-        events: {
-          onReady: () => { this.ready = true; this.applySpeedButtons(); this.cueCurrent(); },
-          onStateChange: (e) => this.onState(e.data),
-          onPlaybackRateChange: () => this.applySpeedButtons(),
-          onError: (e) => {
-            $("#yt-resume").textContent = "YouTube couldn't play this item (error " + e.data +
-              "). It may be private or removed — try Next.";
-          },
-        },
-      });
+      this.apiReady = true;
+      this.cueCurrent();
     };
     document.head.append(el("script", { src: "https://www.youtube.com/iframe_api" }));
   },
@@ -427,7 +484,7 @@ const yt = {
     if (found < 0) { ps.videoId = null; ps.time = 0; return false; } // video was removed
     if (found === ps.index) return false;
     ps.index = found;
-    this.player.cuePlaylist({ list: this.current.listId, listType: "playlist", index: found, startSeconds: ps.time });
+    this.build(this.current.listId, found, ps.time);
     return true;
   },
 
