@@ -136,7 +136,7 @@ def _version_of(cmd: list[str]) -> tuple[int, ...]:
     """Ask a MuseScore executable for its version, e.g. (4, 4, 2). () if unknown."""
     try:
         r = subprocess.run(cmd + ["--version"], capture_output=True, timeout=60,
-                           stdin=subprocess.DEVNULL)
+                           stdin=subprocess.DEVNULL, env=_musescore_env())
         text = (r.stdout + b"\n" + r.stderr).decode(errors="replace")
     except (OSError, subprocess.SubprocessError):
         return ()
@@ -259,27 +259,245 @@ def _clean_output(raw: bytes) -> str:
     return " ".join(lines)[-500:]
 
 
-def pdf_preview(path: Path) -> Path:
-    """Convert a score to PDF with the MuseScore command line (cached)."""
+def _require_musescore() -> dict:
     ms = find_musescore()
     if not ms:
-        raise FileNotFoundError("MuseScore was not found, so an in-app preview is unavailable. "
+        raise FileNotFoundError("MuseScore was not found, so this isn't available. "
                                 "Start the app with --musescore /path/to/mscore, or use 'Open in MuseScore'.")
+    return ms
+
+
+def _musescore_env() -> dict:
+    env = dict(os.environ)
+    # Without a desktop session (e.g. over SSH) MuseScore needs an offscreen display.
+    if platform.system() == "Linux" and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return env
+
+
+def run_musescore(args: list[str], expect: Path | None = None, timeout: int = 300) -> bytes:
+    """Run the MuseScore command line; raise a readable error if it fails."""
+    ms = _require_musescore()
+    result = subprocess.run(ms["cmd"] + args, capture_output=True, timeout=timeout,
+                            stdin=subprocess.DEVNULL, env=_musescore_env())
+    ok = expect.exists() and expect.stat().st_size > 0 if expect else result.returncode == 0
+    if not ok:
+        detail = _clean_output(result.stdout + b"\n" + result.stderr)
+        if "newer version" in detail.lower():
+            raise RuntimeError(
+                f"This score was saved with a newer MuseScore than the one this app is using: "
+                f"{ms['label']}. Install the current MuseScore from musescore.org, or start the app "
+                f"with --musescore pointing at your newer MuseScore (e.g. its AppImage).")
+        raise RuntimeError(f"MuseScore ({ms['label']}) could not convert this file: {detail}")
+    return result.stdout
+
+
+def _cache_key(path: Path, *extra) -> str:
     stat = path.stat()
-    key = hashlib.sha1(f"{path}|{stat.st_mtime}|{stat.st_size}".encode()).hexdigest()
+    ms = find_musescore()
+    raw = "|".join(map(str, (path, stat.st_mtime, stat.st_size, ms["label"] if ms else "", *extra)))
+    return hashlib.sha1(raw.encode()).hexdigest()
+
+
+_key_locks: dict[str, threading.Lock] = {}
+_key_locks_guard = threading.Lock()
+
+
+def _lock_for(key: str) -> threading.Lock:
+    """One conversion at a time per output file, so two requests don't race."""
+    with _key_locks_guard:
+        return _key_locks.setdefault(key, threading.Lock())
+
+
+def pdf_preview(path: Path) -> Path:
+    """Convert a score to PDF with the MuseScore command line (cached)."""
+    _require_musescore()
+    key = _cache_key(path, "pdf")
     out = CACHE_DIR / f"{key}.pdf"
-    if not out.exists():
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(ms["cmd"] + ["-o", str(out), str(path)],
-                                capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
+    with _lock_for(key):
         if not out.exists():
-            detail = _clean_output(result.stdout + b"\n" + result.stderr)
-            if "newer version" in detail.lower():
-                raise RuntimeError(
-                    f"This score was saved with a newer MuseScore than the one this app is using: "
-                    f"{ms['label']}. Install the current MuseScore from musescore.org, or start the app "
-                    f"with --musescore pointing at your newer MuseScore (e.g. its AppImage).")
-            raise RuntimeError(f"MuseScore ({ms['label']}) could not convert this file: {detail}")
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            run_musescore(["-o", str(out), str(path)], expect=out, timeout=180)
+    return out
+
+
+# ------------------------------------------------------------ play along ----
+#
+# MuseScore's "--score-media" export gives SVG pages plus the position of every
+# measure on the page and the time (in ms, with repeats unrolled) at which each
+# measure is played. Together with an audio export that lets the browser show
+# the music with a highlight that follows the recording.
+
+def _svg_size(svg: str) -> tuple[float, float]:
+    m = re.search(r'viewBox="\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)"', svg)
+    if m:
+        return float(m.group(1)), float(m.group(2))
+    w = re.search(r'width="([\d.]+)', svg)
+    h = re.search(r'height="([\d.]+)', svg)
+    return (float(w.group(1)) if w else 1.0), (float(h.group(1)) if h else 1.0)
+
+
+def _parse_positions(xml_text: str) -> tuple[dict, list]:
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml_text)
+    elements = {}
+    for e in root.iter("element"):
+        elements[e.get("id")] = {k: float(e.get(k, 0)) for k in ("x", "y", "sx", "sy")} | {
+            "page": int(float(e.get("page", 0)))}
+    events = [(int(float(e.get("position", 0))), e.get("elid")) for e in root.iter("event")]
+    events.sort(key=lambda ev: ev[0])
+    return elements, events
+
+
+def build_play_info(path: Path) -> dict:
+    """Pages, measure boxes and the measure timeline for a score (cached)."""
+    import base64
+    key = _cache_key(path, "media", 2)
+    folder = CACHE_DIR / key
+    info_file = folder / "info.json"
+    with _lock_for(key):
+        if info_file.exists():
+            return json.loads(info_file.read_text())
+        raw = run_musescore(["--score-media", str(path)], timeout=300)
+        start = raw.find(b"{")
+        if start < 0:
+            raise RuntimeError("MuseScore did not return score data for this file.")
+        media = json.loads(raw[start:])
+        meta = media.get("metadata") or {}
+        svgs = [base64.b64decode(s).decode("utf-8", errors="replace") for s in media.get("svgs") or []]
+        if not svgs:
+            raise RuntimeError("MuseScore did not return any pages for this file.")
+        folder.mkdir(parents=True, exist_ok=True)
+        pages = []
+        for i, svg in enumerate(svgs):
+            (folder / f"page-{i}.svg").write_text(svg, encoding="utf-8")
+            w, h = _svg_size(svg)
+            pages.append({"w": w, "h": h})
+
+        elements, events = _parse_positions(base64.b64decode(media["mposXML"]).decode())
+        # Positions are in 1/12 pixel at 300 dpi; SVG pages are in their own pixel
+        # units. Work out the scale from the page width so this holds for any DPI.
+        page_mm = (meta.get("pageFormat") or {}).get("width") or 210
+        scale = pages[0]["w"] / (page_mm / 25.4 * 300 * 12)
+        widest = max((el["x"] + el["sx"] for el in elements.values()), default=0) * scale
+        if widest > pages[0]["w"] * 1.02:      # unexpected units: fit to the page instead
+            scale *= pages[0]["w"] * 0.95 / widest
+        measures = {}
+        for elid, el in elements.items():
+            measures[elid] = {"x": el["x"] * scale, "y": el["y"] * scale,
+                              "w": el["sx"] * scale, "h": el["sy"] * scale, "page": el["page"]}
+        duration = float(meta.get("duration") or 0)
+        if events:
+            duration = max(duration, events[-1][0] / 1000 + 1)
+        info = {
+            "title": meta.get("title") or path.stem,
+            "pages": pages,
+            "measures": measures,
+            "events": events,
+            "duration": duration,
+            "tempo": meta.get("tempo") or 100,
+            "timesig": meta.get("timesig") or "4/4",
+            "parts": [p.get("name") or f"Part {i + 1}" for i, p in enumerate(meta.get("parts") or [])],
+        }
+        info_file.write_text(json.dumps(info), encoding="utf-8")
+        return info
+
+
+def play_page(path: Path, n: int) -> Path:
+    build_play_info(path)
+    page = CACHE_DIR / _cache_key(path, "media", 2) / f"page-{int(n)}.svg"
+    if not page.exists():
+        raise FileNotFoundError("No such page")
+    return page
+
+
+def _mute_parts_in_mscx(xml_bytes: bytes, mute: set[int]) -> tuple[bytes, set[str]]:
+    """Mark the given parts (0-based, in score order) as muted. Returns the new
+    file plus the parts' ids (used by MuseScore 4's audio settings)."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml_bytes)
+    score = root.find("Score")
+    if score is None:
+        raise RuntimeError("Unexpected score file layout")
+    ids = set()
+    for i, part in enumerate(score.findall("Part")):
+        if i not in mute:
+            continue
+        if part.get("id"):
+            ids.add(part.get("id"))
+        for ch in part.iter("Channel"):
+            m = ch.find("mute")
+            if m is None:
+                m = ET.SubElement(ch, "mute")
+            m.text = "1"
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True), ids
+
+
+def _mute_audiosettings(raw: bytes, part_ids: set[str], mute: set[int]) -> bytes:
+    """MuseScore 4 keeps the mixer in audiosettings.json inside the .mscz."""
+    data = json.loads(raw)
+    tracks = data.get("tracks") or []
+    by_id = [t for t in tracks if str(t.get("partId")) in part_ids]
+    targets = by_id or [t for i, t in enumerate(tracks) if i in mute]
+    for t in targets:
+        out = t.setdefault("out", {})
+        out["muted"] = True
+        if isinstance(t.get("soloMuteState"), dict):
+            t["soloMuteState"]["mute"] = True
+        if isinstance(out.get("soloMuteState"), dict):
+            out["soloMuteState"]["mute"] = True
+    return json.dumps(data, indent=4).encode()
+
+
+def _muted_copy(path: Path, mute: set[int], workdir: Path) -> Path:
+    """A temporary copy of the score with some parts muted."""
+    import zipfile
+    ext = path.suffix.lower()
+    if ext not in MUSESCORE_EXTENSIONS:    # MusicXML etc: let MuseScore convert it first
+        converted = workdir / "converted.mscz"
+        run_musescore(["-o", str(converted), str(path)], expect=converted)
+        path, ext = converted, ".mscz"
+    if ext == ".mscx":
+        new, _ = _mute_parts_in_mscx(path.read_bytes(), mute)
+        out = workdir / "muted.mscx"
+        out.write_bytes(new)
+        return out
+    out = workdir / "muted.mscz"
+    with zipfile.ZipFile(path) as zin:
+        names = zin.namelist()
+        main = next((n for n in names if n.lower().endswith(".mscx") and "/" not in n), None) \
+            or next((n for n in names if n.lower().endswith(".mscx") and not n.startswith("Excerpts")), None)
+        if main is None:
+            raise RuntimeError("Couldn't find the score inside this .mscz file")
+        new_main, ids = _mute_parts_in_mscx(zin.read(main), mute)
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == main:
+                    data = new_main
+                elif item.filename.endswith("audiosettings.json"):
+                    try:
+                        data = _mute_audiosettings(data, ids, mute)
+                    except (ValueError, AttributeError):
+                        pass
+                zout.writestr(item, data)
+    return out
+
+
+def play_audio(path: Path, mute: set[int]) -> Path:
+    """Render the score to MP3 with MuseScore, optionally with parts muted (cached)."""
+    import tempfile
+    key = _cache_key(path, "audio", sorted(mute))
+    out = CACHE_DIR / f"{key}.mp3"
+    with _lock_for(key):
+        if out.exists():
+            return out
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = _muted_copy(path, mute, Path(tmp)) if mute else path
+            partial = Path(tmp) / "audio.mp3"
+            run_musescore(["-o", str(partial), str(source)], expect=partial, timeout=900)
+            shutil.move(str(partial), out)
     return out
 
 
@@ -367,6 +585,15 @@ class Handler(BaseHTTPRequestHandler):
                 if path.suffix.lower() in (".musicxml", ".xml"):
                     ctype = "application/xml"
                 return self._file(path, ctype)
+            if url.path == "/api/play/info":
+                return self._json(build_play_info(resolve_score(q.get("path", [""])[0])))
+            if url.path == "/api/play/page":
+                path = resolve_score(q.get("path", [""])[0])
+                return self._file(play_page(path, int(q.get("n", ["0"])[0])), "image/svg+xml")
+            if url.path == "/api/play/audio":
+                path = resolve_score(q.get("path", [""])[0])
+                mute = {int(x) for x in q.get("mute", [""])[0].split(",") if x.strip().isdigit()}
+                return self._file(play_audio(path, mute), "audio/mpeg")
             if url.path == "/api/preview":
                 path = resolve_score(q.get("path", [""])[0])
                 if path.suffix.lower() == ".pdf":

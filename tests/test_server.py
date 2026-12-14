@@ -96,5 +96,56 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.req("/static/../cello_practice.py")[0], 404)
 
 
+class MuteTest(unittest.TestCase):
+    MSCX = b"""<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.20"><Score>
+  <Part id="1"><Instrument><Channel><program value="42"/></Channel></Instrument></Part>
+  <Part id="2"><Instrument><Channel><program value="0"/></Channel></Instrument></Part>
+</Score></museScore>"""
+
+    def setUp(self):
+        import cello_practice
+        self.cp = cello_practice
+
+    def test_mutes_only_selected_part(self):
+        import xml.etree.ElementTree as ET
+        out, ids = self.cp._mute_parts_in_mscx(self.MSCX, {0})
+        parts = ET.fromstring(out).find("Score").findall("Part")
+        self.assertEqual(parts[0].find(".//Channel/mute").text, "1")
+        self.assertIsNone(parts[1].find(".//Channel/mute"))
+        self.assertEqual(ids, {"1"})
+
+    def test_musescore4_audiosettings(self):
+        raw = json.dumps({"tracks": [
+            {"partId": "1", "out": {"muted": False, "volumeDb": 0}},
+            {"partId": "2", "out": {"muted": False, "volumeDb": 0}}]}).encode()
+        data = json.loads(self.cp._mute_audiosettings(raw, {"1"}, {0}))
+        self.assertTrue(data["tracks"][0]["out"]["muted"])
+        self.assertFalse(data["tracks"][1]["out"]["muted"])
+
+    def test_mscz_copy_is_muted(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "song.mscz"
+            with zipfile.ZipFile(src, "w") as z:
+                z.writestr("song.mscx", self.MSCX)
+                z.writestr("audiosettings.json", json.dumps({"tracks": [{"partId": "1", "out": {}}]}))
+            work = Path(d) / "work"
+            work.mkdir()
+            out = self.cp._muted_copy(src, {0}, work)
+            with zipfile.ZipFile(out) as z:
+                self.assertIn(b"<mute>1</mute>", z.read("song.mscx"))
+                self.assertTrue(json.loads(z.read("audiosettings.json"))["tracks"][0]["out"]["muted"])
+
+    def test_positions_parsed_in_time_order(self):
+        xml = """<score><elements>
+          <element id="0" x="120" y="60" sx="240" sy="36" page="0"/>
+          <element id="1" x="360" y="60" sx="240" sy="36" page="0"/></elements>
+          <events><event elid="1" position="2000"/><event elid="0" position="0"/></events></score>"""
+        elements, events = self.cp._parse_positions(xml)
+        self.assertEqual(events, [(0, "0"), (2000, "1")])
+        self.assertEqual(elements["1"]["x"], 360)
+
+
 if __name__ == "__main__":
     unittest.main()

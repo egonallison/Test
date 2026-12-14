@@ -57,12 +57,40 @@
             <p id="score-meta" class="muted"></p>
           </div>
           <div class="actions">
-            <button id="score-open" class="btn primary">Open in MuseScore</button>
-            <button id="score-preview" class="btn">Preview here</button>
+            <button id="score-play" class="btn primary">▶ Play along</button>
+            <button id="score-open" class="btn">Open in MuseScore</button>
+            <button id="score-preview" class="btn">PDF</button>
           </div>
         </div>
         <p id="score-status" class="status"></p>
         <iframe id="score-frame" title="Score preview" hidden></iframe>
+
+        <div id="play" hidden>
+          <div class="play-bar">
+            <div class="row">
+              <button id="pa-play" class="btn primary play-btn" disabled>▶ Play</button>
+              <button id="pa-restart" class="btn" title="Back to the beginning">⏮</button>
+              <input id="pa-seek" type="range" min="0" max="1000" value="0" aria-label="Position">
+              <span id="pa-pos" class="pos">m. 1 · 0:00</span>
+            </div>
+            <div class="row">
+              <label class="inline">Speed
+                <input id="pa-speed" type="range" min="40" max="120" step="5" value="100">
+                <span id="pa-speed-val" class="num">100%</span>
+              </label>
+              <label class="inline"><input type="checkbox" id="pa-countin"> Count-in</label>
+              <label class="inline">Hear
+                <select id="pa-mute"></select>
+              </label>
+              <button id="pa-loop" class="btn small">Loop measures</button>
+              <span id="pa-loop-info" class="muted small"></span>
+            </div>
+          </div>
+          <p id="pa-status" class="status"></p>
+          <p class="muted small hint">Click a measure to start from there. Space bar plays and pauses.</p>
+          <div id="pa-pages" class="pages"></div>
+          <audio id="pa-audio" preload="auto"></audio>
+        </div>
       </div>
     </section>
   </main>

@@ -121,3 +121,36 @@ input[type=text], input[type=search], select {
 .seg .btn { border-radius: 0; margin-left: -1px; padding: 0.3rem 0.55rem; font-size: 0.85rem; }
 .seg .btn:first-child { border-radius: 8px 0 0 8px; }
 .seg .btn:last-child { border-radius: 0 8px 8px 0; }
+
+/* play along */
+.play-bar {
+  position: sticky; top: -1.5rem; z-index: 5; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem 0.8rem;
+  display: flex; flex-direction: column; gap: 0.5rem; max-width: 1000px;
+}
+.play-bar .row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.play-btn { min-width: 6.5rem; }
+.play-btn:disabled { opacity: 0.5; cursor: wait; }
+#pa-seek { flex: 1; min-width: 150px; accent-color: var(--accent); }
+.play-bar input[type=range] { accent-color: var(--accent); }
+.play-bar select { width: auto; padding: 0.3rem 0.5rem; }
+.pos { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 9rem; text-align: right; }
+.inline { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
+.num { font-variant-numeric: tabular-nums; min-width: 2.8rem; }
+.hint { margin: 0.25rem 0 0.75rem; }
+.pages { display: flex; flex-direction: column; gap: 1rem; max-width: 1000px; }
+.page { position: relative; background: #fff; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.15); overflow: hidden; }
+.page img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+.m-hit { position: absolute; cursor: pointer; border-radius: 3px; }
+.m-hit:hover { background: rgba(138, 75, 36, 0.08); }
+.m-hit.loop { background: rgba(47, 122, 75, 0.12); }
+.m-hit.loop-pick { outline: 2px dashed #2f7a4b; }
+.m-cur {
+  position: absolute; pointer-events: none; border-radius: 4px;
+  background: rgba(214, 140, 40, 0.22); outline: 2px solid rgba(214, 140, 40, 0.75);
+  transition: left 0.08s linear, top 0.08s linear, width 0.08s linear;
+}
+.countin {
+  position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 50;
+  font-size: 8rem; font-weight: 700; color: var(--accent); text-shadow: 0 2px 12px rgba(0,0,0,.2);
+}

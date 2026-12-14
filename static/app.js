@@ -55,7 +55,7 @@ function showTab(name) {
   $("#tab-scores").hidden = name !== "scores";
   $("#tab-youtube").hidden = name !== "youtube";
   localStorage.setItem("cello-tab", name);
-  if (name === "youtube") yt.ensurePlayer();
+  if (name === "youtube") { yt.ensurePlayer(); play.pause(); }
   else yt.saveNow();
 }
 document.querySelectorAll(".tab").forEach((t) =>
@@ -148,10 +148,14 @@ const scores = {
       h ? `practised ${h.count}× · last ${timeAgo(h.lastOpened)}` : "not practised yet",
     ].filter(Boolean).join(" · ");
     $("#score-open").textContent = s.ext === ".pdf" ? "Open PDF" : "Open in MuseScore";
+    $("#score-play").hidden = s.ext === ".pdf";
+    $("#score-preview").hidden = s.ext === ".pdf";
     this.status("");
+    play.close();
     $("#score-frame").hidden = true;
     $("#score-frame").removeAttribute("src");
     if (s.ext === ".pdf") this.preview();
+    else if (state.musescoreFound) play.open(s);
     this.render();
   },
 
@@ -191,6 +195,7 @@ const scores = {
       if (!r.ok) throw new Error((await r.json()).error);
       const blobUrl = URL.createObjectURL(await r.blob());
       if (this.selected !== s) return;
+      play.close();
       frame.src = blobUrl;
       frame.hidden = false;
       this.status("");
@@ -221,6 +226,14 @@ $("#score-sort").addEventListener("change", () => {
 });
 $("#score-open").addEventListener("click", () => scores.open());
 $("#score-preview").addEventListener("click", () => scores.preview());
+$("#score-play").addEventListener("click", () => {
+  if (!state.musescoreFound) {
+    scores.status("Play along needs MuseScore installed. Use 'Open in MuseScore' instead.", "err");
+    return;
+  }
+  $("#score-frame").hidden = true;
+  play.open(scores.selected);
+});
 $("#change-dir").addEventListener("click", () => {
   $("#dir-form").hidden = false;
   $("#dir-input").value = state.scoresDir || "";
@@ -537,6 +550,341 @@ $("#loop-clear").addEventListener("click", () => { yt.loop = { a: null, b: null 
 setInterval(() => yt.tick(), 250);
 document.addEventListener("visibilitychange", () => { if (document.hidden) yt.beacon(); });
 window.addEventListener("pagehide", () => yt.beacon());
+
+
+/* ======================================================= PLAY ALONG === */
+// Shows the score as MuseScore renders it, plays MuseScore's own audio
+// export, and moves a highlight over the measure being played.
+const play = {
+  score: null,       // the score object from the list
+  info: null,        // pages, measures, events (ms, measure id), tempo, parts
+  audio: $("#pa-audio"),
+  audioCache: {},    // "path|mute" -> object URL
+  mute: "",          // comma-separated part indexes to mute
+  curElid: null,
+  loop: { mode: "off", a: null, b: null, start: 0, end: 0 },
+  countingIn: false,
+  token: 0,          // guards against out-of-order async loads
+
+  status(msg, kind = "") {
+    const n = $("#pa-status");
+    n.textContent = msg;
+    n.className = "status " + kind;
+  },
+
+  close() {
+    this.token++;
+    this.pause();
+    this.score = null;
+    this.info = null;
+    $("#play").hidden = true;
+  },
+
+  async open(score) {
+    const token = ++this.token;
+    this.pause();
+    this.score = score;
+    this.info = null;
+    this.curElid = null;
+    this.loop = { mode: "off", a: null, b: null, start: 0, end: 0 };
+    this.updateLoopUi();
+    $("#play").hidden = false;
+    $("#pa-pages").replaceChildren();
+    $("#pa-play").disabled = true;
+    $("#pa-seek").value = 0;
+    this.status("Loading the score with MuseScore… (the first time can take a few seconds)");
+    try {
+      const info = await api.get("/api/play/info?path=" + encodeURIComponent(score.path));
+      if (token !== this.token) return;
+      this.info = info;
+      this.renderPages();
+      this.fillMuteOptions();
+      this.setPosition(0);
+      api.post("/api/opened", { path: score.path }).then(() => scores.refreshHistory());
+      await this.loadAudio(0);
+    } catch (e) {
+      if (token === this.token) this.status(e.message, "err");
+    }
+  },
+
+  renderPages() {
+    const wrap = $("#pa-pages");
+    wrap.replaceChildren();
+    const { pages, measures } = this.info;
+    this.pageEls = pages.map((pg, i) => {
+      const page = el("div", { className: "page" });
+      page.append(el("img", {
+        src: `/api/play/page?path=${encodeURIComponent(this.score.path)}&n=${i}`,
+        alt: `Page ${i + 1}`, width: pg.w, height: pg.h, draggable: false,
+      }));
+      wrap.append(page);
+      return page;
+    });
+    this.hitEls = {};
+    for (const [elid, m] of Object.entries(measures)) {
+      const pg = pages[m.page];
+      if (!pg) continue;
+      const hit = el("div", { className: "m-hit", title: `Measure ${Number(elid) + 1}` });
+      Object.assign(hit.style, this.box(m, pg));
+      hit.addEventListener("click", () => this.onMeasureClick(elid));
+      this.pageEls[m.page].append(hit);
+      this.hitEls[elid] = hit;
+    }
+    this.cursor = el("div", { className: "m-cur" });
+    this.cursor.hidden = true;
+  },
+
+  box(m, pg) {
+    return {
+      left: (m.x / pg.w * 100) + "%", top: (m.y / pg.h * 100) + "%",
+      width: (m.w / pg.w * 100) + "%", height: (m.h / pg.h * 100) + "%",
+    };
+  },
+
+  fillMuteOptions() {
+    const sel = $("#pa-mute");
+    const parts = this.info.parts;
+    const opts = [el("option", { value: "", textContent: "All parts" })];
+    if (parts.length > 1) {
+      parts.forEach((name, i) => opts.push(el("option", { value: String(i), textContent: `Without ${name} (you play it)` })));
+      parts.forEach((name, i) => {
+        const others = parts.map((_, j) => j).filter((j) => j !== i).join(",");
+        opts.push(el("option", { value: others, textContent: `Only ${name}` }));
+      });
+    }
+    // With two parts "without A" and "only B" are the same thing: keep one.
+    const seen = new Set();
+    sel.replaceChildren(...opts.filter((o) => !seen.has(o.value) && seen.add(o.value)));
+    sel.disabled = parts.length < 2;
+    const saved = localStorage.getItem("cello-mute:" + this.score.path) || "";
+    sel.value = [...sel.options].some((o) => o.value === saved) ? saved : "";
+    this.mute = sel.value;
+  },
+
+  async loadAudio(resumeAt) {
+    const token = this.token;
+    const key = this.score.path + "|" + this.mute;
+    const wasPlaying = !this.audio.paused;
+    this.pause();
+    $("#pa-play").disabled = true;
+    let url = this.audioCache[key];
+    if (!url) {
+      this.status(this.mute ? "Rendering audio without the muted part… (first time only, can take a minute)"
+        : "Rendering audio with MuseScore… (first time only, can take a minute)");
+      const r = await fetch(`/api/play/audio?path=${encodeURIComponent(this.score.path)}&mute=${this.mute}`);
+      if (!r.ok) throw new Error((await r.json()).error);
+      url = URL.createObjectURL(await r.blob());
+      this.audioCache[key] = url;
+    }
+    if (token !== this.token) return;
+    this.audio.src = url;
+    this.applySpeed();
+    await new Promise((res) => this.audio.addEventListener("loadedmetadata", res, { once: true }));
+    this.audio.currentTime = resumeAt || 0;
+    $("#pa-play").disabled = false;
+    this.status("");
+    if (wasPlaying) this.toggle();
+  },
+
+  applySpeed() {
+    const v = Number($("#pa-speed").value);
+    $("#pa-speed-val").textContent = v + "%";
+    this.audio.playbackRate = v / 100;
+    this.audio.preservesPitch = true;        // slower, but same pitch
+    this.audio.mozPreservesPitch = true;
+    this.audio.webkitPreservesPitch = true;
+  },
+
+  async toggle() {
+    if (!this.info || $("#pa-play").disabled || this.countingIn) return;
+    if (!this.audio.paused) { this.pause(); return; }
+    if (this.loop.mode === "on" && (this.audio.currentTime < this.loop.start || this.audio.currentTime >= this.loop.end)) {
+      this.audio.currentTime = this.loop.start;
+    }
+    if (this.audio.ended || this.audio.currentTime >= this.audio.duration - 0.05) this.audio.currentTime = 0;
+    if ($("#pa-countin").checked) await this.countIn();
+    try { await this.audio.play(); } catch (e) { this.status(e.message, "err"); }
+  },
+
+  pause() {
+    this.audio.pause();
+  },
+
+  // One bar of clicks before playback starts, at the current speed.
+  async countIn() {
+    this.countingIn = true;
+    const [beats, unit] = (this.info.timesig || "4/4").split("/").map(Number);
+    const rate = Number($("#pa-speed").value) / 100;
+    const sec = 60 / (this.info.tempo || 100) * (4 / (unit || 4)) / rate;
+    const ctx = this.ctx || (this.ctx = new AudioContext());
+    await ctx.resume();
+    const t0 = ctx.currentTime + 0.1;
+    const n = beats || 4;
+    for (let i = 0; i < n; i++) {
+      const osc = ctx.createOscillator(), g = ctx.createGain();
+      osc.frequency.value = i === 0 ? 1500 : 1000;
+      g.gain.setValueAtTime(0.0001, t0 + i * sec);
+      g.gain.exponentialRampToValueAtTime(0.6, t0 + i * sec + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * sec + 0.08);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(t0 + i * sec);
+      osc.stop(t0 + i * sec + 0.1);
+    }
+    const big = el("div", { className: "countin" });
+    document.body.append(big);
+    for (let i = 0; i < n; i++) {
+      big.textContent = i + 1;
+      await new Promise((r) => setTimeout(r, sec * 1000));
+    }
+    big.remove();
+    this.countingIn = false;
+  },
+
+  // index of the event being played at time t (ms)
+  eventAt(ms) {
+    const ev = this.info.events;
+    let lo = 0, hi = ev.length - 1, ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (ev[mid][0] <= ms) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    return ans;
+  },
+
+  setPosition(sec) {
+    if (!this.info?.events.length) return;
+    const idx = this.eventAt(sec * 1000);
+    const elid = this.info.events[idx][1];
+    const dur = this.audio.duration || this.info.duration || 1;
+    if (!this.seeking) $("#pa-seek").value = Math.round(sec / dur * 1000);
+    $("#pa-pos").textContent = `m. ${Number(elid) + 1} · ${fmtTime(sec)} / ${fmtTime(dur)}`;
+    if (elid === this.curElid) return;
+    this.curElid = elid;
+    const m = this.info.measures[elid];
+    if (!m) return;
+    const page = this.pageEls[m.page];
+    if (this.cursor.parentNode !== page) page.append(this.cursor);
+    Object.assign(this.cursor.style, this.box(m, this.info.pages[m.page]));
+    this.cursor.hidden = false;
+    this.scrollToCursor();
+  },
+
+  scrollToCursor() {
+    const view = $(".score-view");
+    const r = this.cursor.getBoundingClientRect(), v = view.getBoundingClientRect();
+    const barH = $(".play-bar").getBoundingClientRect().height;
+    if (r.top < v.top + barH + 10 || r.bottom > v.bottom - 10) {
+      view.scrollBy({ top: r.top - v.top - barH - 40, behavior: "smooth" });
+    }
+  },
+
+  // First time measure `elid` is played (at or after `fromIdx`)
+  firstEvent(elid, fromIdx = 0) {
+    const ev = this.info.events;
+    for (let i = fromIdx; i < ev.length; i++) if (ev[i][1] === elid) return i;
+    return -1;
+  },
+
+  onMeasureClick(elid) {
+    if (!this.info) return;
+    if (this.loop.mode === "pickA") {
+      this.loop.a = elid; this.loop.mode = "pickB";
+      this.updateLoopUi();
+      return;
+    }
+    if (this.loop.mode === "pickB") {
+      this.setLoop(this.loop.a, elid);
+      return;
+    }
+    // Jump to the next time this measure is played (handles repeats), else the first.
+    const cur = this.eventAt(this.audio.currentTime * 1000);
+    let i = this.firstEvent(elid, cur + 1);
+    if (i < 0 || this.info.events[cur][1] === elid) i = this.firstEvent(elid);
+    if (i < 0) return;
+    this.audio.currentTime = this.info.events[i][0] / 1000;
+    this.setPosition(this.audio.currentTime);
+  },
+
+  setLoop(a, b) {
+    let ia = this.firstEvent(a), ib = this.firstEvent(b, Math.max(ia, 0));
+    if (ib < 0) { ib = this.firstEvent(b); [ia, ib] = [ib, this.firstEvent(a, ib)]; }
+    if (ia < 0 || ib < 0) { this.loop.mode = "off"; this.updateLoopUi(); return; }
+    const ev = this.info.events;
+    this.loop = {
+      mode: "on", a: ev[ia][1], b: ev[ib][1],
+      start: ev[ia][0] / 1000,
+      end: ib + 1 < ev.length ? ev[ib + 1][0] / 1000 : (this.audio.duration || this.info.duration),
+      elids: new Set(ev.slice(ia, ib + 1).map((e) => e[1])),
+    };
+    this.audio.currentTime = this.loop.start;
+    this.setPosition(this.loop.start);
+    this.updateLoopUi();
+  },
+
+  updateLoopUi() {
+    const L = this.loop, btn = $("#pa-loop"), info = $("#pa-loop-info");
+    for (const [elid, hit] of Object.entries(this.hitEls || {})) {
+      hit.classList.toggle("loop", L.mode === "on" && L.elids.has(elid));
+      hit.classList.toggle("loop-pick", L.mode === "pickB" && elid === L.a);
+    }
+    btn.classList.toggle("active", L.mode !== "off");
+    if (L.mode === "off") { btn.textContent = "Loop measures"; info.textContent = ""; }
+    else if (L.mode === "pickA") { btn.textContent = "Cancel"; info.textContent = "Click the first measure of the loop"; }
+    else if (L.mode === "pickB") { btn.textContent = "Cancel"; info.textContent = `From m. ${Number(L.a) + 1} — now click the last measure`; }
+    else { btn.textContent = "Stop looping"; info.textContent = `Looping m. ${Number(L.a) + 1}–${Number(L.b) + 1}`; }
+  },
+
+  tick() {
+    if (this.info && !$("#play").hidden) {
+      const t = this.audio.currentTime;
+      if (this.loop.mode === "on" && !this.audio.paused && t >= this.loop.end) {
+        this.audio.currentTime = this.loop.start;
+      }
+      this.setPosition(this.audio.currentTime);
+    }
+    requestAnimationFrame(() => this.tick());
+  },
+};
+
+play.audio.addEventListener("play", () => { $("#pa-play").textContent = "⏸ Pause"; });
+play.audio.addEventListener("pause", () => { $("#pa-play").textContent = "▶ Play"; });
+play.audio.addEventListener("ended", () => {
+  if (play.loop.mode === "on") { play.audio.currentTime = play.loop.start; play.audio.play(); }
+});
+$("#pa-play").addEventListener("click", () => play.toggle());
+$("#pa-restart").addEventListener("click", () => {
+  play.audio.currentTime = play.loop.mode === "on" ? play.loop.start : 0;
+  play.setPosition(play.audio.currentTime);
+});
+$("#pa-speed").addEventListener("input", () => {
+  play.applySpeed();
+  localStorage.setItem("cello-speed", $("#pa-speed").value);
+});
+$("#pa-countin").addEventListener("change", () => localStorage.setItem("cello-countin", $("#pa-countin").checked ? "1" : ""));
+$("#pa-seek").addEventListener("input", () => {
+  play.seeking = true;
+  const dur = play.audio.duration || play.info?.duration || 0;
+  play.audio.currentTime = Number($("#pa-seek").value) / 1000 * dur;
+});
+$("#pa-seek").addEventListener("change", () => { play.seeking = false; });
+$("#pa-mute").addEventListener("change", async () => {
+  play.mute = $("#pa-mute").value;
+  localStorage.setItem("cello-mute:" + play.score.path, play.mute);
+  try { await play.loadAudio(play.audio.currentTime || 0); } catch (e) { play.status(e.message, "err"); }
+});
+$("#pa-loop").addEventListener("click", () => {
+  play.loop = play.loop.mode === "off" ? { mode: "pickA", a: null, b: null } : { mode: "off" };
+  play.updateLoopUi();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || $("#play").hidden || $("#tab-scores").hidden) return;
+  if (e.target.closest("input[type=text], input[type=search], select, textarea, button")) return;
+  e.preventDefault();
+  play.toggle();
+});
+$("#pa-speed").value = localStorage.getItem("cello-speed") || 100;
+$("#pa-countin").checked = !!localStorage.getItem("cello-countin");
+requestAnimationFrame(() => play.tick());
 
 /* ------------------------------------------------------------ start --- */
 (async function init() {

@@ -3,8 +3,20 @@
 A small app for practising cello from two sources:
 
 - **MuseScore files** in a folder on your computer: browse, search, open them in
-  MuseScore with one click, or preview them inside the app. It remembers which
+  MuseScore with one click, or **play along** inside the app. It remembers which
   pieces you practised and when.
+
+  **Play along** shows the sheet music and plays it, with the current measure
+  highlighted and the page scrolling to follow. You can:
+  - slow it down (40–120 %) without changing the pitch
+  - turn on a one-bar **count-in**
+  - mute your own part and **hear only the accompaniment** (or hear a single part)
+  - click any measure to start from there
+  - **loop** a range of measures
+  - press the space bar to play and pause
+
+  MuseScore itself makes the audio and page images. The first time you open a piece,
+  this takes a few seconds to a minute, and after that it's cached.
 - **YouTube playlists**: add any playlist link. The app saves **which video you were
   on and where in that video**, every few seconds and whenever you pause, switch
   playlists or close the page. Next time it picks up from that spot. If videos were
@@ -17,7 +29,7 @@ A small app for practising cello from two sources:
 - Python 3.9 or newer (already installed on macOS and most Linux systems).
   Nothing else to install.
 - [MuseScore](https://musescore.org) (optional, but recommended). It's needed to open
-  `.mscz` files and to preview them inside the app. The app looks for every MuseScore
+  `.mscz` files and for play-along and previews. The app looks for every MuseScore
   installed (on the PATH, Flatpak, Snap, AppImages in `~/Applications`, `~/Downloads`,
   `~/bin` and so on) and uses the **newest** one. The terminal shows which one it chose.
   To pick a specific one, start the app once with
