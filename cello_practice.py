@@ -501,6 +501,75 @@ def play_audio(path: Path, mute: set[int]) -> Path:
     return out
 
 
+# -------------------------------------------------------------- youtube ----
+
+def youtube_playlist(list_id: str) -> dict:
+    """Read the videos of a YouTube playlist from its public page.
+
+    YouTube refuses to embed some playlists even when each of their videos can be
+    embedded, so the app plays the videos one by one from this list instead.
+    """
+    import urllib.request
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,64}", list_id or ""):
+        raise ValueError("That isn't a valid playlist id")
+    req = urllib.request.Request(
+        f"https://www.youtube.com/playlist?list={list_id}&hl=en",
+        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                               "Chrome/126.0 Safari/537.36",
+                 "Accept-Language": "en"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        html = resp.read().decode("utf-8", errors="replace")
+    m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", html, re.S)
+    if not m:
+        raise RuntimeError("YouTube's page didn't contain the playlist. Is the link right, "
+                           "and is the playlist Public or Unlisted?")
+    return parse_playlist_data(json.loads(m.group(1)))
+
+
+def parse_playlist_data(data: dict) -> dict:
+    videos, seen, truncated = [], set(), False
+
+    def text(node):
+        if isinstance(node, dict):
+            if "simpleText" in node:
+                return node["simpleText"]
+            if "runs" in node:
+                return "".join(r.get("text", "") for r in node["runs"])
+            if "content" in node:
+                return node["content"]
+        return ""
+
+    def walk(o):
+        nonlocal truncated
+        if isinstance(o, dict):
+            if "continuationItemRenderer" in o:
+                truncated = True
+            r = o.get("playlistVideoRenderer")          # older page layout
+            if isinstance(r, dict) and r.get("videoId") and r["videoId"] not in seen:
+                seen.add(r["videoId"])
+                videos.append({"id": r["videoId"], "title": text(r.get("title")),
+                               "duration": text(r.get("lengthText"))})
+            lv = o.get("lockupViewModel")                # current page layout
+            if isinstance(lv, dict) and lv.get("contentType", "LOCKUP_CONTENT_TYPE_VIDEO").endswith("VIDEO"):
+                vid = lv.get("contentId")
+                if vid and vid not in seen and re.fullmatch(r"[\w-]{11}", vid):
+                    seen.add(vid)
+                    meta = (lv.get("metadata") or {}).get("lockupMetadataViewModel") or {}
+                    dur = re.search(r'"thumbnailBadgeViewModel":.*?"text":\s*"(\d+(?::\d\d)+)"',
+                                    json.dumps(lv.get("contentImage") or {}))
+                    videos.append({"id": vid, "title": text(meta.get("title")),
+                                   "duration": dur.group(1) if dur else ""})
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(data.get("contents") or data)
+    title = ((data.get("metadata") or {}).get("playlistMetadataRenderer") or {}).get("title", "")
+    return {"title": title, "videos": videos, "truncated": truncated}
+
+
 def record_opened(rel: str) -> None:
     with _state_lock:
         state = load_state()
@@ -585,6 +654,11 @@ class Handler(BaseHTTPRequestHandler):
                 if path.suffix.lower() in (".musicxml", ".xml"):
                     ctype = "application/xml"
                 return self._file(path, ctype)
+            if url.path == "/api/youtube/playlist":
+                try:
+                    return self._json(youtube_playlist(q.get("list", [""])[0]))
+                except (OSError, ValueError) as e:
+                    return self._error(f"Couldn't reach YouTube ({e})", HTTPStatus.BAD_GATEWAY)
             if url.path == "/api/play/info":
                 return self._json(build_play_info(resolve_score(q.get("path", [""])[0])))
             if url.path == "/api/play/page":

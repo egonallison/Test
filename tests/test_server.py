@@ -147,5 +147,25 @@ class MuteTest(unittest.TestCase):
         self.assertEqual(elements["1"]["x"], 360)
 
 
+class PlaylistParseTest(unittest.TestCase):
+    def test_current_and_old_page_layouts(self):
+        import cello_practice as cp
+        data = {"contents": {"items": [
+            {"lockupViewModel": {"contentId": "CGoYY1k6XcA", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                 "contentImage": {"thumbnailViewModel": {"overlays": [{"thumbnailBottomOverlayViewModel": {
+                                     "badges": [{"thumbnailBadgeViewModel": {"icon": {"sources": [{}]}, "text": "2:49"}}]}}]}},
+                                 "metadata": {"lockupMetadataViewModel": {"title": {"content": "Fly Love"}}}}},
+            {"lockupViewModel": {"contentId": "PLnotavideo", "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST"}},
+            {"playlistVideoRenderer": {"videoId": "proy5Y8AH10", "title": {"runs": [{"text": "Nothing's Gonna"}]},
+                                       "lengthText": {"simpleText": "4:01"}}},
+            {"continuationItemRenderer": {}}]},
+            "metadata": {"playlistMetadataRenderer": {"title": "Backtracks"}}}
+        r = cp.parse_playlist_data(data)
+        self.assertEqual(r["title"], "Backtracks")
+        self.assertEqual([(v["id"], v["title"], v["duration"]) for v in r["videos"]],
+                         [("CGoYY1k6XcA", "Fly Love", "2:49"), ("proy5Y8AH10", "Nothing's Gonna", "4:01")])
+        self.assertTrue(r["truncated"])
+
+
 if __name__ == "__main__":
     unittest.main()

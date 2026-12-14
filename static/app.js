@@ -272,7 +272,7 @@ const yt = {
   ready: false,
   apiLoading: false,
   current: null,     // playlist object being played
-  pendingSeek: null, // {videoId, time} to apply when the resumed video starts
+  index: 0,          // which video of the current playlist is loaded
   loop: { a: null, b: null },
   dirty: false,
   lastSaved: 0,
@@ -361,10 +361,10 @@ const yt = {
     $("#yt-title").textContent = p.name;
     this.updateResumeText();
     this.renderList();
+    this.renderVideos();
     this.showSaved();
-    if (this.apiReady) this.cueCurrent();
-    else this.ensurePlayer();
     api.post("/api/state", { activePlaylist: p.id });
+    this.loadVideos(p);
   },
 
   updateResumeText() {
@@ -375,43 +375,94 @@ const yt = {
         (p.videoTitle ? ` — “${p.videoTitle}”` : "");
   },
 
-  // (Re)create the player for the current playlist, at the saved video and time.
-  // The playlist is given when the player is created: an empty player followed
-  // by cuePlaylist() makes YouTube report error 2 ("invalid parameter").
-  cueCurrent() {
-    const p = this.current;
-    if (!p || !this.apiReady) return;
-    const index = Math.max(0, p.index ?? 0);
-    const time = Math.max(0, Math.floor((p.time || 0) - 2)); // back up a little for context
-    this.pendingSeek = p.index == null ? null : { videoId: p.videoId, index, time };
-    this.retried = false;
-    this.skips = 0;
-    this.build(p.listId, index, time);
+  // The app keeps its own copy of the playlist's videos and plays them one by
+  // one. (YouTube refuses to embed some playlists even when every video in
+  // them can be embedded, so we don't rely on YouTube's playlist player.)
+  async loadVideos(p) {
+    const token = (this.loadToken = (this.loadToken || 0) + 1);
+    if (!p.videos?.length) $("#yt-resume").textContent = "Reading the playlist from YouTube…";
+    try {
+      const r = await api.get("/api/youtube/playlist?list=" + encodeURIComponent(p.listId));
+      if (token !== this.loadToken) return;
+      if (!r.videos.length) throw new Error("This playlist has no videos (or YouTube didn't show them).");
+      p.videos = r.videos;
+      p.total = r.videos.length;
+      p.truncated = r.truncated;
+      // Videos may have been added/removed since last time: find the saved one again.
+      if (p.videoId) {
+        const i = r.videos.findIndex((v) => v.id === p.videoId);
+        if (i >= 0) p.index = i;
+        else { p.index = Math.min(p.index ?? 0, r.videos.length - 1); p.time = 0; }
+      }
+      this.persist();
+    } catch (e) {
+      if (token !== this.loadToken) return;
+      if (!p.videos?.length) {
+        const msg = el("span", { textContent: `Couldn't read this playlist from YouTube: ${e.message} ` });
+        const link = el("a", { href: "https://www.youtube.com/playlist?list=" + encodeURIComponent(p.listId),
+          target: "_blank", rel: "noopener", textContent: "Open it on YouTube" });
+        $("#yt-resume").replaceChildren(msg, link);
+        return;
+      }
+      // Offline or YouTube hiccup: carry on with the copy saved last time.
+    }
+    if (this.current !== p) return;
+    this.updateResumeText();
+    this.renderList();
+    this.renderVideos();
+    this.start();
   },
 
-  build(listId, index, start) {
-    if (this.player) { try { this.player.destroy(); } catch { /* already gone */ } }
-    this.player = null;
-    this.ready = false;
-    this.built = { listId, index, start };
+  renderVideos() {
+    const p = this.current, ol = $("#yt-videos");
+    ol.replaceChildren();
+    if (!p?.videos?.length) return;
+    p.videos.forEach((v, i) => {
+      const li = el("li", { className: "vid" + (i === p.index ? " current" : "") },
+        el("span", { className: "n", textContent: i + 1 }),
+        el("span", { className: "t", textContent: v.title || v.id }),
+        el("span", { className: "d", textContent: v.duration || "" }));
+      li.addEventListener("click", () => this.jumpTo(i, true));
+      ol.append(li);
+    });
+    if (p.truncated) {
+      ol.append(el("li", { className: "muted small", textContent: "Only the first 100 videos of this playlist are shown." }));
+    }
+    ol.querySelector(".current")?.scrollIntoView({ block: "nearest" });
+  },
+
+  // Show the saved video at the saved time (without starting playback).
+  start() {
+    const p = this.current;
+    if (!p?.videos?.length) return;
+    const index = Math.min(Math.max(0, p.index ?? 0), p.videos.length - 1);
+    const time = Math.max(0, Math.floor((p.time || 0) - 2)); // back up a little for context
+    this.skips = 0;
+    this.show(index, time, false);
+  },
+
+  // Load video `index` of the current playlist at `start` seconds.
+  show(index, start, autoplay) {
+    const p = this.current;
+    const v = p.videos[index];
+    this.index = index;
+    this.hasPlayed = false;   // don't save positions until this video really plays
+    this.loop = { a: null, b: null };
+    this.updateLoopInfo();
+    if (!this.apiReady) { this.pendingShow = [index, start, autoplay]; this.ensurePlayer(); return; }
+    if (this.player && this.ready) {
+      const req = { videoId: v.id, startSeconds: start };
+      autoplay ? this.player.loadVideoById(req) : this.player.cueVideoById(req);
+      return;
+    }
+    if (this.player) { try { this.player.destroy(); } catch { /* ignore */ } }
     $(".player-wrap").replaceChildren(el("div", { id: "player" }));
+    this.ready = false;
     this.player = new YT.Player("player", {
-      width: "100%", height: "100%",
-      playerVars: {
-        listType: "playlist", list: listId, index, start,
-        rel: 0, playsinline: 1, origin: location.origin,
-      },
+      width: "100%", height: "100%", videoId: v.id,
+      playerVars: { start, autoplay: autoplay ? 1 : 0, rel: 0, playsinline: 1, origin: location.origin },
       events: {
-        onReady: () => {
-          this.ready = true;
-          this.applySpeedButtons();
-          // Some players ignore "index": move to the right video without autoplaying.
-          const at = this.player.getPlaylistIndex?.();
-          if (index > 0 && at != null && at >= 0 && at !== index) {
-            this.player.cuePlaylist({ list: listId, listType: "playlist", index, startSeconds: start });
-          }
-          this.fixIndexByVideoId();
-        },
+        onReady: () => { this.ready = true; this.applySpeedButtons(); },
         onStateChange: (e) => this.onState(e.data),
         onPlaybackRateChange: () => this.applySpeedButtons(),
         onError: (e) => this.onError(e.data),
@@ -419,50 +470,47 @@ const yt = {
     });
   },
 
+  jumpTo(index, autoplay) {
+    const p = this.current;
+    if (!p?.videos || index < 0 || index >= p.videos.length) return;
+    p.index = index;
+    p.videoId = p.videos[index].id;
+    p.videoTitle = p.videos[index].title;
+    p.time = 0;
+    p.updatedAt = Date.now();
+    this.show(index, 0, autoplay);
+    this.renderList();
+    this.renderVideos();
+    this.updateResumeText();
+    this.persist();
+  },
+
   onError(code) {
     const p = this.current;
-    if (!p) return;
-    if (code === 2 && !this.retried && (this.built.index || this.built.start)) {
-      // The saved spot may no longer exist (videos removed): start the playlist from the top.
-      this.retried = true;
-      this.pendingSeek = null;
-      $("#yt-resume").textContent = "Couldn't return to the saved video, so starting this playlist from the beginning.";
-      this.build(p.listId, 0, 0);
-      return;
-    }
-    const ids = this.player?.getPlaylist?.();
-    const loaded = Array.isArray(ids) && ids.length > 0;
-    const perVideo = code === 100 || code === 101 || code === 150 || code === 5;
+    if (!p?.videos) return;
+    const n = this.index + 1;
     this.skips = (this.skips || 0) + 1;
-    if (loaded && perVideo && this.skips <= 3) {
-      // The playlist works but this one video can't be played here: skip it.
-      const at = this.player.getPlaylistIndex();
-      const n = (at >= 0 ? at : this.built.index) + 1;
-      $("#yt-resume").textContent = `Video ${n} can't be played here (YouTube error ${code}: removed, private, ` +
-        "age-restricted, or the owner doesn't allow embedding). Skipping to the next one…";
-      this.pendingSeek = null;
-      setTimeout(() => this.player?.nextVideo(), 2500);
-      return;
+    const why = code === 100 ? "it was removed or made private"
+      : code === 101 || code === 150 ? "its owner doesn't allow it to be played outside YouTube"
+      : code === 2 ? "YouTube rejected the request" : "the player couldn't play it";
+    const link = el("a", { href: `https://www.youtube.com/watch?v=${p.videos[this.index].id}`,
+      target: "_blank", rel: "noopener", textContent: "watch it on YouTube" });
+    if (this.skips <= 3 && this.index + 1 < p.videos.length) {
+      $("#yt-resume").replaceChildren(el("span", { textContent:
+        `Video ${n} can't be played here because ${why} (YouTube error ${code}). Skipping to the next one… You can ` }), link, ".");
+      setTimeout(() => { if (this.current === p) this.jumpTo(this.index + 1, true); }, 3000);
+    } else {
+      $("#yt-resume").replaceChildren(el("span", { textContent:
+        `Video ${n} can't be played here because ${why} (YouTube error ${code}). You can ` }), link, ".");
     }
-    // The playlist as a whole didn't load (or every video fails).
-    const why = !loaded
-      ? "YouTube didn't load this playlist. Usually this means it's set to Private: private playlists only " +
-        "play on youtube.com when you're signed in. On YouTube, set the playlist to Unlisted (only people " +
-        "with the link can see it) and it will work here. "
-      : "Several videos in a row can't be played here; their owners probably don't allow embedding. ";
-    const msg = el("span", { textContent: `${why}(YouTube error ${code}) ` });
-    const link = el("a", { href: "https://www.youtube.com/playlist?list=" + encodeURIComponent(p.listId),
-      target: "_blank", rel: "noopener", textContent: "Open the playlist on YouTube" });
-    $("#yt-resume").replaceChildren(msg, link);
   },
 
   ensurePlayer() {
-    if (this.apiReady) { if (!this.player) this.cueCurrent(); return; }
-    if (this.apiLoading || !this.current) return;
+    if (this.apiLoading || this.apiReady) return;
     this.apiLoading = true;
     window.onYouTubeIframeAPIReady = () => {
       this.apiReady = true;
-      this.cueCurrent();
+      if (this.pendingShow) { const a = this.pendingShow; this.pendingShow = null; this.show(...a); }
     };
     document.head.append(el("script", { src: "https://www.youtube.com/iframe_api" }));
   },
@@ -470,61 +518,34 @@ const yt = {
   onState(s) {
     const YTS = window.YT.PlayerState;
     $("#yt-play").textContent = s === YTS.PLAYING ? "⏸ Pause" : "▶ Play";
-    if (s === YTS.PLAYING) this.skips = 0;
-    if ((s === YTS.CUED || s === YTS.PLAYING) && this.fixIndexByVideoId()) return; // re-cued
-    if (s === YTS.PLAYING && this.pendingSeek) {
-      const ps = this.pendingSeek;
-      const vid = this.player.getVideoData()?.video_id;
-      if ((!ps.videoId || vid === ps.videoId) && Math.abs(this.player.getCurrentTime() - ps.time) > 3) {
-        this.player.seekTo(ps.time, true);
-      }
-      this.pendingSeek = null;
+    if (s === YTS.PLAYING) { this.skips = 0; this.hasPlayed = true; this.updateResumeText(); }
+    if (s === YTS.ENDED) {
+      // Carry on with the next video, and remember that's where to start next time.
+      const p = this.current;
+      if (p?.videos && this.index + 1 < p.videos.length) this.jumpTo(this.index + 1, true);
+      return;
     }
-    if (s === YTS.PLAYING || s === YTS.PAUSED || s === YTS.ENDED) this.capture(true);
-  },
-
-  // If the playlist was edited (videos added/removed) the saved index may now
-  // point at a different video. Find the saved video and jump to it instead.
-  // Returns true if it had to re-cue the playlist.
-  fixIndexByVideoId() {
-    const ps = this.pendingSeek;
-    if (!ps?.videoId || ps.fixed) return false;
-    const ids = this.player.getPlaylist();
-    if (!ids?.length) return false;
-    ps.fixed = true;
-    const found = ids.indexOf(ps.videoId);
-    if (found < 0) { ps.videoId = null; ps.time = 0; return false; } // video was removed
-    if (found === ps.index) return false;
-    ps.index = found;
-    this.build(this.current.listId, found, ps.time);
-    return true;
+    if (s === YTS.PLAYING || s === YTS.PAUSED) this.capture(true);
   },
 
   // Read the player position into the current playlist and save it.
   capture(force = false) {
     const p = this.current;
-    if (!p || !this.ready || this.pendingSeek) return;
-    const idx = this.player.getPlaylistIndex();
-    const data = this.player.getVideoData() || {};
-    if (idx == null || idx < 0 || !data.video_id) return;
-    const ids = this.player.getPlaylist();
+    if (!p?.videos || !this.ready || !this.player || !this.hasPlayed) return;
+    const v = p.videos[this.index];
+    const data = this.player.getVideoData?.() || {};
+    if (!v || data.video_id !== v.id) return;   // player is between videos
     const t = this.player.getCurrentTime() || 0;
-    const ended = this.player.getPlayerState() === window.YT.PlayerState.ENDED;
-    const changed = p.index !== idx || p.videoId !== data.video_id || Math.abs((p.time || 0) - t) >= 1;
+    const changed = p.index !== this.index || Math.abs((p.time || 0) - t) >= 1;
     if (!changed && !force) return;
-    p.index = idx;
-    p.videoId = data.video_id;
-    p.videoTitle = data.title || p.videoTitle;
-    p.total = ids?.length || p.total;
-    // If a video finished, next time start at the following one.
-    if (ended && ids && idx + 1 < ids.length) {
-      p.index = idx + 1; p.videoId = ids[idx + 1]; p.videoTitle = null; p.time = 0;
-    } else {
-      p.time = ended ? 0 : t;
-    }
+    p.index = this.index;
+    p.videoId = v.id;
+    p.videoTitle = v.title || data.title || p.videoTitle;
+    p.total = p.videos.length;
+    p.time = t;
     p.updatedAt = Date.now();
     this.renderList();
-    if (changed || force) this.persist();
+    this.persist();
   },
 
   saveNow() {
@@ -542,7 +563,7 @@ const yt = {
   },
 
   tick() {
-    if (!this.ready || !this.current) return;
+    if (!this.ready || !this.current || !this.player?.getPlayerState) return;
     const playing = this.player.getPlayerState() === window.YT.PlayerState.PLAYING;
     if (playing) {
       const t = this.player.getCurrentTime();
@@ -588,16 +609,8 @@ $("#yt-play").addEventListener("click", () => {
   const playing = yt.player.getPlayerState() === YT.PlayerState.PLAYING;
   playing ? yt.player.pauseVideo() : yt.player.playVideo();
 });
-$("#yt-prev").addEventListener("click", () => {
-  if (!yt.ready) return;
-  yt.pendingSeek = null;
-  yt.player.previousVideo();
-});
-$("#yt-next").addEventListener("click", () => {
-  if (!yt.ready) return;
-  yt.pendingSeek = null;
-  yt.player.nextVideo();
-});
+$("#yt-prev").addEventListener("click", () => yt.current?.videos && yt.jumpTo(yt.index - 1, true));
+$("#yt-next").addEventListener("click", () => yt.current?.videos && yt.jumpTo(yt.index + 1, true));
 $("#yt-back").addEventListener("click", () => yt.ready && yt.player.seekTo(Math.max(0, yt.player.getCurrentTime() - 5), true));
 $("#yt-fwd").addEventListener("click", () => yt.ready && yt.player.seekTo(yt.player.getCurrentTime() + 5, true));
 $("#loop-a").addEventListener("click", () => {
@@ -962,9 +975,10 @@ requestAnimationFrame(() => play.tick());
     "MuseScore wasn't found on this computer, so files will open in your default app and in-app previews are only available for PDFs.";
   if (state.musescoreLabel) $("#musescore-note").textContent = "Using " + state.musescoreLabel;
   $("#score-sort").value = localStorage.getItem("cello-sort") || "name";
-  yt.current = state.playlists.find((p) => p.id === state.activePlaylist) || null;
+  const active = state.playlists.find((p) => p.id === state.activePlaylist) || null;
   if (yt.current) { $("#yt-title").textContent = yt.current.name; yt.updateResumeText(); }
   yt.renderList();
+  if (active) yt.select(active);
   yt.updateLoopInfo();
   yt.applySpeedButtons();
   showTab(localStorage.getItem("cello-tab") || "scores");
