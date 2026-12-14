@@ -543,6 +543,7 @@ window.addEventListener("pagehide", () => yt.beacon());
   state = await api.get("/api/state");
   $("#musescore-note").textContent = state.musescoreFound ? "" :
     "MuseScore wasn't found on this computer, so files will open in your default app and in-app previews are only available for PDFs.";
+  if (state.musescoreLabel) $("#musescore-note").textContent = "Using " + state.musescoreLabel;
   $("#score-sort").value = localStorage.getItem("cello-sort") || "name";
   yt.current = state.playlists.find((p) => p.id === state.activePlaylist) || null;
   if (yt.current) { $("#yt-title").textContent = yt.current.name; yt.updateResumeText(); }

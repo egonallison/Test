@@ -18,6 +18,7 @@ import json
 import mimetypes
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +44,7 @@ DEFAULT_STATE = {
     "playlists": [],      # [{id, name, listId, index, videoId, time, updatedAt}]
     "activePlaylist": None,
     "scoreHistory": {},   # relative path -> {lastOpened, count}
+    "musescorePath": "",  # optional: a specific MuseScore executable to use
 }
 
 _state_lock = threading.Lock()
@@ -130,45 +132,116 @@ def list_scores() -> list[dict]:
     return items
 
 
-def find_musescore() -> str | None:
-    """Locate a MuseScore executable (used for opening and PDF previews)."""
-    override = os.environ.get("MUSESCORE_PATH")
-    if override and Path(override).exists():
-        return override
-    for name in ("mscore4portable", "mscore", "musescore4", "musescore", "mscore3", "MuseScore4", "MuseScore3"):
+def _version_of(cmd: list[str]) -> tuple[int, ...]:
+    """Ask a MuseScore executable for its version, e.g. (4, 4, 2). () if unknown."""
+    try:
+        r = subprocess.run(cmd + ["--version"], capture_output=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        text = (r.stdout + b"\n" + r.stderr).decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    for line in text.splitlines():
+        if "musescore" in line.lower():
+            m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", line)
+            if m:
+                return tuple(int(x) for x in m.groups() if x is not None)
+    return ()
+
+
+def _musescore_candidates() -> list[list[str]]:
+    """Every MuseScore installation we can find, as a command to run."""
+    cmds: list[list[str]] = []
+    names = ("mscore4portable", "mscore4", "musescore4", "MuseScore4", "MuseScoreStudio",
+             "mscore", "musescore", "mscore3portable", "mscore3", "musescore3", "MuseScore3")
+    for name in names:
         found = shutil.which(name)
         if found:
-            return found
-    candidates = []
+            cmds.append([found])
     system = platform.system()
+    paths: list[str] = []
     if system == "Darwin":
-        candidates = [
-            "/Applications/MuseScore 4.app/Contents/MacOS/mscore",
-            "/Applications/MuseScore 3.app/Contents/MacOS/mscore",
-        ]
+        paths = ["/Applications/MuseScore 4.app/Contents/MacOS/mscore",
+                 "/Applications/MuseScore Studio 4.app/Contents/MacOS/mscore",
+                 "/Applications/MuseScore 3.app/Contents/MacOS/mscore"]
     elif system == "Windows":
         for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
                      os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
-            candidates += [
-                os.path.join(base, "MuseScore 4", "bin", "MuseScore4.exe"),
-                os.path.join(base, "MuseScore 3", "bin", "MuseScore3.exe"),
-            ]
-    for c in candidates:
+            paths += [os.path.join(base, "MuseScore 4", "bin", "MuseScore4.exe"),
+                      os.path.join(base, "MuseScore Studio 4", "bin", "MuseScore4.exe"),
+                      os.path.join(base, "MuseScore 3", "bin", "MuseScore3.exe")]
+    else:
+        paths.append("/snap/bin/musescore")
+        # AppImages people usually keep in one of these folders
+        home = Path.home()
+        for folder in (home / "Applications", home / "Downloads", home / "Apps", home / "apps",
+                       home / ".local" / "bin", home / "bin", Path("/opt")):
+            if folder.is_dir():
+                for f in sorted(folder.glob("*")):
+                    if f.is_file() and "musescore" in f.name.lower() and f.name.lower().endswith(".appimage"):
+                        paths.append(str(f))
+    for c in paths:
         if Path(c).exists():
-            return c
-    return None
+            cmds.append([c])
+    # Flatpak
+    if shutil.which("flatpak"):
+        try:
+            r = subprocess.run(["flatpak", "info", "org.musescore.MuseScore"],
+                               capture_output=True, timeout=20)
+            if r.returncode == 0:
+                cmds.append(["flatpak", "run", "org.musescore.MuseScore"])
+        except (OSError, subprocess.SubprocessError):
+            pass
+    # de-duplicate (e.g. a symlink on PATH pointing at the same binary)
+    seen, unique = set(), []
+    for c in cmds:
+        key = tuple(os.path.realpath(c[0]) if len(c) == 1 else c)
+        if key not in seen:
+            seen.add(key)
+            unique.append(c)
+    return unique
+
+
+_musescore_cache: dict | None = None
+_musescore_lock = threading.Lock()
+
+
+def find_musescore() -> dict | None:
+    """The MuseScore to use: {cmd, version, label}. The newest one installed wins,
+    unless one was chosen explicitly with --musescore or MUSESCORE_PATH."""
+    global _musescore_cache
+    with _musescore_lock:
+        if _musescore_cache is not None:
+            return _musescore_cache or None
+        explicit = os.environ.get("MUSESCORE_PATH") or load_state().get("musescorePath")
+        if explicit and Path(explicit).expanduser().exists():
+            cmds = [[str(Path(explicit).expanduser())]]
+        else:
+            cmds = _musescore_candidates()
+        best = None
+        for cmd in cmds:
+            v = _version_of(cmd)
+            if not v:  # unknown version: guess from the name
+                v = (4,) if "4" in Path(cmd[-1]).name else (0,)
+            if best is None or v > best["version"]:
+                best = {"cmd": cmd, "version": v}
+        if best:
+            best["label"] = " ".join(best["cmd"]) + (
+                f" (version {'.'.join(map(str, best['version']))})" if best["version"] > (0,) else "")
+        _musescore_cache = best or {}
+        return best
 
 
 def open_in_musescore(path: Path) -> str:
     """Open a score in MuseScore (or the OS default app for the file)."""
-    exe = find_musescore() if path.suffix.lower() in MUSESCORE_EXTENSIONS else None
-    if exe:
-        subprocess.Popen([exe, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return "MuseScore"
+    ms = find_musescore() if path.suffix.lower() in MUSESCORE_EXTENSIONS | {".musicxml", ".mxl"} else None
+    if ms:
+        subprocess.Popen(ms["cmd"] + [str(path)], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return "MuseScore " + ".".join(map(str, ms["version"])) if ms["version"] > (0,) else "MuseScore"
     system = platform.system()
     if system == "Linux" and not shutil.which("xdg-open"):
         raise FileNotFoundError("Couldn't find MuseScore or another app to open this file. "
-                                "Install MuseScore or set MUSESCORE_PATH.")
+                                "Install MuseScore or start the app with --musescore /path/to/mscore.")
     if system == "Darwin":
         subprocess.Popen(["open", str(path)])
     elif system == "Windows":
@@ -178,22 +251,35 @@ def open_in_musescore(path: Path) -> str:
     return "default app"
 
 
+def _clean_output(raw: bytes) -> str:
+    """MuseScore prints a lot of Qt warnings; keep only the useful lines."""
+    text = re.sub(r"<[^>]+>", "", raw.decode(errors="replace"))
+    lines = [ln.strip() for ln in text.splitlines()
+             if ln.strip() and not re.match(r"^(W|D|I|Debug|Warning):|QSocketNotifier|qt\.", ln.strip())]
+    return " ".join(lines)[-500:]
+
+
 def pdf_preview(path: Path) -> Path:
-    """Convert a MuseScore file to PDF with the MuseScore CLI (cached)."""
-    exe = find_musescore()
-    if not exe:
+    """Convert a score to PDF with the MuseScore command line (cached)."""
+    ms = find_musescore()
+    if not ms:
         raise FileNotFoundError("MuseScore was not found, so an in-app preview is unavailable. "
-                                "Set MUSESCORE_PATH or use 'Open in MuseScore'.")
+                                "Start the app with --musescore /path/to/mscore, or use 'Open in MuseScore'.")
     stat = path.stat()
     key = hashlib.sha1(f"{path}|{stat.st_mtime}|{stat.st_size}".encode()).hexdigest()
     out = CACHE_DIR / f"{key}.pdf"
     if not out.exists():
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run([exe, "-o", str(out), str(path)],
-                                capture_output=True, timeout=180)
+        result = subprocess.run(ms["cmd"] + ["-o", str(out), str(path)],
+                                capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
         if not out.exists():
-            raise RuntimeError("MuseScore could not convert this file: "
-                               + result.stderr.decode(errors="replace")[-400:])
+            detail = _clean_output(result.stdout + b"\n" + result.stderr)
+            if "newer version" in detail.lower():
+                raise RuntimeError(
+                    f"This score was saved with a newer MuseScore than the one this app is using: "
+                    f"{ms['label']}. Install the current MuseScore from musescore.org, or start the app "
+                    f"with --musescore pointing at your newer MuseScore (e.g. its AppImage).")
+            raise RuntimeError(f"MuseScore ({ms['label']}) could not convert this file: {detail}")
     return out
 
 
@@ -268,7 +354,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(target)
             if url.path == "/api/state":
                 state = load_state()
-                state["musescoreFound"] = find_musescore() is not None
+                ms = find_musescore()
+                state["musescoreFound"] = ms is not None
+                state["musescoreLabel"] = ms["label"] if ms else None
                 state["scoresDirValid"] = scores_root() is not None
                 return self._json(state)
             if url.path == "/api/scores":
@@ -335,6 +423,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Cello practice helper")
     parser.add_argument("--scores", help="folder containing your MuseScore files (remembered)")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--musescore", help="path to the MuseScore executable to use (remembered); "
+                        "by default the newest installed MuseScore is used")
     parser.add_argument("--no-browser", action="store_true", help="don't open a browser window")
     args = parser.parse_args(argv)
 
@@ -350,11 +440,20 @@ def main(argv=None):
                 update_state({"scoresDir": str(g)})
                 break
 
+    if args.musescore is not None:
+        m = Path(args.musescore).expanduser()
+        if args.musescore and not m.exists():
+            sys.exit(f"MuseScore not found at: {m}")
+        update_state({"musescorePath": str(m.resolve()) if args.musescore else ""})
+
     server = make_server(args.port)
     # "localhost" (not 127.0.0.1) so YouTube accepts the embedded player's origin.
     url = f"http://localhost:{args.port}"
     print(f"Cello Practice running at {url}  (Ctrl+C to stop)")
     print(f"Scores folder: {load_state().get('scoresDir') or '(not set - choose one in the app)'}")
+    print("Looking for MuseScore…", end=" ", flush=True)
+    ms = find_musescore()
+    print(f"using {ms['label']}" if ms else "not found (files will open in your default app)")
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

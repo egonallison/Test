@@ -17,8 +17,12 @@ A small app for practising cello from two sources:
 - Python 3.9 or newer (already installed on macOS and most Linux systems).
   Nothing else to install.
 - [MuseScore](https://musescore.org) (optional, but recommended). It's needed to open
-  `.mscz` files and to preview them inside the app. If it's installed somewhere unusual, set
-  `MUSESCORE_PATH` to its executable.
+  `.mscz` files and to preview them inside the app. The app looks for every MuseScore
+  installed (on the PATH, Flatpak, Snap, AppImages in `~/Applications`, `~/Downloads`,
+  `~/bin` and so on) and uses the **newest** one. The terminal shows which one it chose.
+  To pick a specific one, start the app once with
+  `--musescore /path/to/MuseScore-Studio-4.x.AppImage`. It's remembered; pass
+  `--musescore ""` to go back to automatic.
 
 ## Run it
 
