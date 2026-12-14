@@ -385,6 +385,7 @@ const yt = {
     const time = Math.max(0, Math.floor((p.time || 0) - 2)); // back up a little for context
     this.pendingSeek = p.index == null ? null : { videoId: p.videoId, index, time };
     this.retried = false;
+    this.skips = 0;
     this.build(p.listId, index, time);
   },
 
@@ -429,19 +430,29 @@ const yt = {
       this.build(p.listId, 0, 0);
       return;
     }
-    if (code === 100 || code === 101 || code === 150 || code === 5) {
-      // One video is unavailable (removed, private, or embedding disabled): skip it.
-      $("#yt-resume").textContent = `Video ${this.player.getPlaylistIndex() + 1} can't be played here ` +
-        "(removed, private, or the owner doesn't allow embedding). Skipping to the next one…";
+    const ids = this.player?.getPlaylist?.();
+    const loaded = Array.isArray(ids) && ids.length > 0;
+    const perVideo = code === 100 || code === 101 || code === 150 || code === 5;
+    this.skips = (this.skips || 0) + 1;
+    if (loaded && perVideo && this.skips <= 3) {
+      // The playlist works but this one video can't be played here: skip it.
+      const at = this.player.getPlaylistIndex();
+      const n = (at >= 0 ? at : this.built.index) + 1;
+      $("#yt-resume").textContent = `Video ${n} can't be played here (YouTube error ${code}: removed, private, ` +
+        "age-restricted, or the owner doesn't allow embedding). Skipping to the next one…";
       this.pendingSeek = null;
       setTimeout(() => this.player?.nextVideo(), 2500);
       return;
     }
-    const msg = el("span", { textContent:
-      `YouTube won't play this playlist here (error ${code}). Check that the playlist is Public or Unlisted ` +
-      "(Private playlists can't be played outside YouTube), and that the link is right. " });
+    // The playlist as a whole didn't load (or every video fails).
+    const why = !loaded
+      ? "YouTube didn't load this playlist. Usually this means it's set to Private: private playlists only " +
+        "play on youtube.com when you're signed in. On YouTube, set the playlist to Unlisted (only people " +
+        "with the link can see it) and it will work here. "
+      : "Several videos in a row can't be played here; their owners probably don't allow embedding. ";
+    const msg = el("span", { textContent: `${why}(YouTube error ${code}) ` });
     const link = el("a", { href: "https://www.youtube.com/playlist?list=" + encodeURIComponent(p.listId),
-      target: "_blank", rel: "noopener", textContent: "Open it on YouTube" });
+      target: "_blank", rel: "noopener", textContent: "Open the playlist on YouTube" });
     $("#yt-resume").replaceChildren(msg, link);
   },
 
@@ -459,6 +470,7 @@ const yt = {
   onState(s) {
     const YTS = window.YT.PlayerState;
     $("#yt-play").textContent = s === YTS.PLAYING ? "⏸ Pause" : "▶ Play";
+    if (s === YTS.PLAYING) this.skips = 0;
     if ((s === YTS.CUED || s === YTS.PLAYING) && this.fixIndexByVideoId()) return; // re-cued
     if (s === YTS.PLAYING && this.pendingSeek) {
       const ps = this.pendingSeek;
